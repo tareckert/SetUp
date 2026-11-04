@@ -1,0 +1,446 @@
+#!/usr/bin/env bash
+# zuruecksetzen – ein benutztes Ubuntu Server (minimized) auf den Stand einer frischen Installation
+# bringen, damit die KI-Workstation danach auf sauberem Grund neu aufgesetzt werden kann.
+#
+#   sudo ~/.ki/system/zuruecksetzen --vorschau   nur anzeigen, was weg käme – ändert nichts
+#   sudo ~/.ki/system/zuruecksetzen              anzeigen, einmal bestätigen, zurücksetzen
+#   ~/.ki/system/install.sh --zuruecksetzen      dasselbe und danach die KI-Workstation installieren
+#
+#   --projekte-loeschen   auch ~/projects und ~/shared_data löschen (sonst bleiben sie, alte werden umgestellt)
+#   --ssh-behalten        den SSH-Server (openssh-server) nicht entfernen
+#   --behalten <x>        zusätzlich behalten: Paketname oder absoluter Pfad (mehrfach möglich)
+#   --ja                  Zwischenfragen mit der Vorgabe beantworten (die Schlussbestätigung bleibt)
+#   --benutzer <name>     wessen Home (Vorgabe: wer sudo aufgerufen hat)
+#
+# Was es tut, in dieser Reihenfolge:
+#   1. KI-Workstation restlos entfernen (setup remove-all), falls installiert
+#   2. Snaps entfernen, fremde Paketquellen und -schlüssel löschen
+#   3. Pakete zurück auf ubuntu-minimal + ubuntu-server-minimal + Kernel, Bootloader, Firmware, Sprache;
+#      alles andere (auch der NVIDIA-Treiber – die Installation holt ihn neu) wird restlos entfernt
+#   4. Dateien in /etc, die zu keinem Paket gehören (Dienste, sudo-Regeln, Kernel-Optionen …) löschen;
+#      geänderte Konfigurationsdateien von Paketen auf das Original zurücksetzen; Dienste wie ab Werk
+#   5. /opt, /usr/local, große Datenreste in /var/lib, Crontabs leeren
+#   6. Home: alles außer projects, shared_data, .ssh und diesem Setup löschen, .profile/.bashrc wie neu
+#
+# Was immer bleibt: Benutzer und Passwort, Rechnername, Netzwerk (netplan), Zeitzone, Sprache, Tastatur,
+# /etc/fstab und Partitionen, Bootloader-Einstellungen, Windows, andere Benutzerkonten.
+# Gelöschte Systemdateien werden vorher nach /var/backups/ki-zuruecksetzen-<zeit>.tar.gz gesichert.
+set -uo pipefail
+shopt -s nullglob
+
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+STAMP=$(date +%Y%m%d-%H%M%S)
+VORSCHAU=0 PROJ_WEG=0 SSH_BLEIBT=0 JA=0 U=${SUDO_USER:-}
+EXTRA=()
+while [ $# -gt 0 ]; do
+    case $1 in
+        --vorschau)          VORSCHAU=1 ;;
+        --projekte-loeschen) PROJ_WEG=1 ;;
+        --ssh-behalten)      SSH_BLEIBT=1 ;;
+        --ja|--yes|-y)       JA=1 ;;
+        --behalten)          [ $# -ge 2 ] || { echo "--behalten braucht einen Wert" >&2; exit 2; }; EXTRA+=("$2"); shift ;;
+        --benutzer)          [ $# -ge 2 ] || { echo "--benutzer braucht einen Wert" >&2; exit 2; }; U=$2; shift ;;
+        -h|--help)           sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "Unbekannte Option: $1 (Hilfe: --help)" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+if [ -t 1 ]; then B=$'\e[1m' A=$'\e[38;5;173m' G=$'\e[38;5;107m' R=$'\e[38;5;210m' D=$'\e[2m' N=$'\e[0m'
+else B='' A='' G='' R='' D='' N=''; fi
+say()  { printf '%s>%s %s\n' "$A" "$N" "$*"; }
+ok()   { printf '  %s[ok]%s %s\n' "$G" "$N" "$*"; }
+note() { printf '  %s%s%s\n' "$D" "$*" "$N"; }
+warn() { printf '  %s[!!]%s %s\n' "$R" "$N" "$*" >&2; }
+die()  { printf '%s✘%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
+ask() {   # ask "Frage" j|n
+    local a hint="[J/n]"; [ "$2" = n ] && hint="[j/N]"
+    if [ "$JA" = 1 ] || ! { : </dev/tty; } 2>/dev/null; then [ "$2" = j ]; return; fi
+    printf '  ? %s %s ' "$1" "$hint" >/dev/tty; read -r a </dev/tty || a=""
+    [[ ${a:-$2} =~ ^[jJyY] ]]
+}
+liste() {   # liste <überschrift> <eintrag…> – höchstens 12 zeigen, alle ins Log
+    local h=$1 n; shift; n=$#
+    [ "$n" -eq 0 ] && return 0
+    printf '\n  %s%s (%s)%s\n' "$B" "$h" "$n" "$N"
+    printf '%s\n' "$@" | head -n 12 | sed 's/^/    /'
+    [ "$n" -gt 12 ] && note "  … und $((n - 12)) weitere (alle im Protokoll)"
+    { printf '[%s]\n' "$h"; printf '  %s\n' "$@"; } >> "$PLAN"
+}
+behalten() { local x; for x in "${EXTRA[@]}"; do [ "$x" = "$1" ] && return 0; done; return 1; }
+installed() { [ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null)" = "install ok installed" ]; }
+groesse() { du -shc "$@" 2>/dev/null | tail -n1 | cut -f1; }
+
+# ------------------------------------------------------------------ Vorbedingungen
+[ "$(id -u)" -eq 0 ] || die "Bitte mit sudo starten: sudo $0 ${VORSCHAU:+--vorschau}"
+# shellcheck source=/dev/null
+[ "$( . /etc/os-release 2>/dev/null; echo "${ID:-}")" = ubuntu ] || die "Das ist kein Ubuntu – abgebrochen."
+if [ -z "$U" ] || [ "$U" = root ]; then die "Für welchen Benutzer? Mit sudo aus deinem Konto starten oder --benutzer <name>."; fi
+UHOME=$(getent passwd "$U" | cut -d: -f6)
+if [ -z "$UHOME" ] || [ ! -d "$UHOME" ]; then die "Benutzer $U oder sein Home gibt es nicht."; fi
+UGRP=$(id -gn "$U")
+PLAN=$(mktemp); trap 'rm -f "$PLAN"' EXIT
+
+ueber_ssh() {   # läuft dieser Aufruf in einer SSH-Sitzung?
+    local p=$$ c
+    while [ "$p" -gt 1 ] 2>/dev/null; do
+        c=$(cat "/proc/$p/comm" 2>/dev/null); [ "$c" = sshd ] || [[ $c == sshd-* ]] && return 0
+        p=$(awk '/^PPid:/ {print $2}' "/proc/$p/status" 2>/dev/null) || return 1
+    done
+    return 1
+}
+if [ "$VORSCHAU" = 0 ]; then
+    ueber_ssh && die "Nicht über SSH – das Zurücksetzen kann die Verbindung kappen. Bitte am PC selbst starten."
+    [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] &&
+        die "Bitte nicht aus der Oberfläche starten: Strg+Alt+F2, anmelden und dort aufrufen."
+    if pgrep -x Xorg >/dev/null 2>&1; then
+        ask "Die Oberfläche läuft noch auf einer anderen Konsole. Jetzt beenden?" j || die "Abgebrochen – nichts geändert."
+        pkill -x Xorg; sleep 2
+    fi
+fi
+
+# ------------------------------------------------------------------ Was zur frischen Installation gehört
+KERN=$(uname -r)
+# Wurzeln des Grundsystems; ihre Abhängigkeiten bleiben automatisch
+META="ubuntu-minimal ubuntu-server-minimal"
+keep_roots() {
+    local p
+    for p in $META; do echo "$p"; done
+    dpkg-query -W -f='${db:Status-Status} ${Package}\n' 2>/dev/null | awk '$1 == "installed" {print $2}' | grep -E \
+        "^(linux-(generic|lowlatency|virtual)(-hwe-[0-9.]+)?|linux-(image|headers|tools)-(generic|lowlatency|virtual)(-hwe-[0-9.]+)?|linux-image-$KERN|linux-modules-$KERN|linux-modules-extra-$KERN|linux-firmware|intel-microcode|amd64-microcode|grub-efi-amd64(-signed)?|grub-pc|shim-signed|language-pack-.*|locales|cryptsetup-initramfs|zfsutils-linux|zfs-initramfs|zfs-zed)$"
+    # Netz wie eingerichtet: NetworkManager nur, wenn netplan ihn nutzt; WLAN nur mit WLAN-Gerät
+    grep -rqs NetworkManager /etc/netplan/ && installed network-manager && echo network-manager
+    if [ -n "$(echo /sys/class/net/*/wireless)" ] || grep -rqs 'wifis:' /etc/netplan/; then
+        installed wpasupplicant && echo wpasupplicant
+    fi
+    [ "$SSH_BLEIBT" = 1 ] && installed openssh-server && echo openssh-server
+    for p in "${EXTRA[@]}"; do [[ $p == /* ]] || { installed "$p" && echo "$p"; }; done
+    return 0
+}
+# Darf auf keinen Fall verschwinden (sonst startet der PC nicht mehr oder hat kein Netz)
+guard_list() {
+    local p
+    for p in systemd systemd-sysv systemd-resolved udev dbus netplan.io apt dpkg login passwd bash coreutils \
+             ubuntu-minimal ubuntu-server-minimal "linux-image-$KERN" shim-signed grub-efi-amd64-signed \
+             grub-efi-amd64 grub-pc cryptsetup lvm2 mdadm; do
+        installed "$p" && echo "$p"
+    done
+    keep_roots | grep -E '^(network-manager|wpasupplicant|openssh-server)$'
+    return 0
+}
+
+# Ordner in /etc, in denen Reste anderer Programme oder Anleitungen landen – nur Dateien ohne Paket
+ETC_DIRS="/etc/systemd/system /etc/systemd/user /etc/sysctl.d /etc/modprobe.d /etc/modules-load.d
+          /etc/udev/rules.d /etc/profile.d /etc/ld.so.conf.d /etc/cron.d /etc/cron.hourly /etc/cron.daily
+          /etc/cron.weekly /etc/cron.monthly /etc/security/limits.d /etc/X11/xorg.conf.d
+          /etc/systemd/journald.conf.d /etc/systemd/logind.conf.d /etc/systemd/system.conf.d /etc/environment.d"
+# Dienste, die ab Werk an sind (Ubuntu Server 26.04 minimized) – eine frühere Einrichtung hat sie evtl. abgeschaltet
+WERK_DIENSTE="multipathd.service iscsid.socket open-iscsi.service apport.service motd-news.timer ua-timer.timer
+              apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service snapd.socket snapd.service
+              snapd.seeded.service snapd.apparmor.service ModemManager.service udisks2.service
+              fwupd-refresh.timer man-db.timer"
+ENV_WERK='PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin"'
+# Geänderte Konfigurationsdateien hier nicht anfassen: das Installationsprogramm passt sie an
+CONF_AUSNAHMEN='^/etc/(cloud/|default/|ssh/|netplan/|initramfs-tools/|apt/apt\.conf\.d/|fstab$|hosts$|hostname$|locale\.gen$|chrony/|sudoers$|security/|pam\.d/)'
+ubuntu_quelle() {   # verweist die Quelldatei nur auf offizielle Ubuntu-Server?
+    local f=$1
+    [ "${f##*/}" = ubuntu.sources ] && return 0
+    # Adressen aus "deb [optionen] URI …" (.list) und "URIs: …" (.sources)
+    awk '/^[[:space:]]*deb(-src)?[[:space:]]/ {
+             for (i = 2; i <= NF; i++) { if ($i ~ /^\[/) { while ($i !~ /\]$/ && i < NF) i++; continue }; print $i; break } }
+         /^[[:space:]]*URIs:/ { for (i = 2; i <= NF; i++) print $i }' "$f" 2>/dev/null |
+        grep -qvE '^(mirror\+)?https?://([a-z0-9-]+\.)*(archive|security|ports)\.ubuntu\.com(/|$)' && return 1
+    return 0
+}
+
+OWNED=$(mktemp); trap 'rm -f "$PLAN" "$OWNED"' EXIT
+cat /var/lib/dpkg/info/*.list 2>/dev/null | sort -u > "$OWNED"
+owned() { grep -qxF -- "$1" "$OWNED"; }
+
+# ------------------------------------------------------------------ Plan erstellen
+say "Untersuche das System (ändert noch nichts) …"
+P_FEAT=() P_SNAP=() P_SRC=() P_PKG=() P_ETC=() P_LINK=() P_DIENST=() P_CONF=() P_OPT=() P_LOCAL=() P_VAR=()
+P_CRON=() P_HOME=() P_ALT=() META_FEHLT=()
+
+for f in "$UHOME"/.ki/*/.manifest; do f=${f%/.manifest}; P_FEAT+=("${f##*/}"); done
+# Was setup remove-all ohnehin selbst zurücknimmt, nicht doppelt aufführen
+EIGENE=$(cat "$UHOME"/.ki/*/.manifest 2>/dev/null | awk -F'\t' '$1 == "file" || $1 == "dir" {print $2}')
+eigen() { grep -qxF -- "$1" <<< "$EIGENE"; }
+
+if command -v snap >/dev/null 2>&1 && systemctl is-active --quiet snapd.service 2>/dev/null; then
+    mapfile -t P_SNAP < <(snap list 2>/dev/null | awk 'NR > 1 && $1 !~ /^(snapd|bare|core[0-9]*)$/ {print $1}')
+fi
+
+for f in /etc/apt/sources.list.d/* /etc/apt/keyrings/* /etc/apt/trusted.gpg.d/* /etc/apt/preferences.d/* /etc/apt/trusted.gpg; do
+    [ -f "$f" ] || continue
+    owned "$f" && continue; behalten "$f" && continue; eigen "$f" && continue
+    case $f in /etc/apt/sources.list.d/*) ubuntu_quelle "$f" && continue ;; esac
+    P_SRC+=("$f")
+done
+
+# Pakete: mit einer Kopie der Auto-Markierungen durchspielen, was apt entfernen würde
+ALT=$(mktemp -d); trap 'rm -rf "$PLAN" "$OWNED" "$ALT"' EXIT
+cp /var/lib/apt/extended_states "$ALT/es" 2>/dev/null || : > "$ALT/es"
+APT_ALT=(-o "Dir::State::extended_states=$ALT/es")
+for p in $META; do installed "$p" || META_FEHLT+=("$p"); done
+mapfile -t KEEP < <(keep_roots | sort -u)
+# Pflichtpakete (Priority required/important) bleiben, wie sie sind – so markiert sie auch die Installation
+basis_prio() { dpkg-query -W -f='${Priority} ${Package}\n' 2>/dev/null | awk '$1 == "required" || $1 == "important" {print $2}' | sort -u; }
+mapfile -t MANUAL < <(apt-mark showmanual 2>/dev/null | sort -u)
+mapfile -t TO_AUTO < <(comm -23 <(printf '%s\n' "${MANUAL[@]}") <(printf '%s\n' "${KEEP[@]}") | comm -23 - <(basis_prio))
+SIM_KEEP=("${KEEP[@]}")
+if [ ${#META_FEHLT[@]} -gt 0 ]; then
+    # fehlende Metapakete kommen bei der Ausführung neu – für die Vorschau ihre installierten Abhängigkeiten behalten
+    mapfile -t -O "${#SIM_KEEP[@]}" SIM_KEEP < <(apt-cache depends --recurse --no-suggests --no-conflicts --no-breaks \
+        --no-replaces --no-enhances "${META_FEHLT[@]}" 2>/dev/null | awk '/^[^ <]/' | sort -u |
+        while read -r p; do installed "$p" && echo "$p"; done)
+fi
+[ ${#TO_AUTO[@]} -gt 0 ] && apt-mark "${APT_ALT[@]}" auto "${TO_AUTO[@]}" >/dev/null 2>&1
+apt-mark "${APT_ALT[@]}" manual "${SIM_KEEP[@]}" >/dev/null 2>&1
+# Vorschläge zählen nicht ("apt" schlägt dpkg-dev vor – das hielte sonst Compiler, git … am Leben)
+AR=(-o APT::AutoRemove::SuggestsImportant=false)
+mapfile -t P_PKG < <(apt-get -s "${APT_ALT[@]}" "${AR[@]}" autoremove --purge 2>/dev/null | awk '/^Purg / {print $2}')
+mapfile -t P_RC < <(dpkg -l 2>/dev/null | awk '/^rc/ {print $2}')
+fremd_arch_pakete() {   # Pakete fremder Architekturen (z. B. i386) – die frische Installation hat keine
+    local a
+    for a in $(dpkg --print-foreign-architectures); do
+        dpkg-query -W -f='${db:Status-Status} ${Package}:${Architecture}\n' 2>/dev/null | awk -v a=":$a" '$1 == "installed" && $2 ~ a"$" {print $2}'
+    done
+}
+mapfile -t P_ARCH < <(fremd_arch_pakete)
+schutz_verletzt() {   # schutz_verletzt <entfernte pakete…> → nennt verletzte Grundpakete
+    local g
+    for g in $(guard_list); do printf '%s\n' "$@" | grep -qxF -- "$g" && printf '%s ' "$g"; done
+    if printf '%s\n' "$@" | grep -qxF sudo-rs && printf '%s\n' "$@" | grep -qxF sudo; then printf 'sudo '; fi
+    return 0
+}
+BAD=$(schutz_verletzt "${P_PKG[@]}")
+[ -n "$BAD" ] && die "Abbruch: apt würde Grundpakete entfernen ($BAD). Das System ist ungewöhnlich eingerichtet –
+  bitte prüfen (apt-mark showmanual) oder mit --behalten <paket> ausnehmen."
+
+for d in $ETC_DIRS; do
+    [ -d "$d" ] || continue
+    while IFS= read -r -d '' f; do
+        owned "$f" && continue; behalten "$f" && continue
+        # Installationsprogramm und Snaps (deren Mount-Units legt snapd selbst an) bleiben
+        case ${f##*/} in README|*cloud-init*|*curtin*|*subiquity*|*installer*|*snap*) continue ;; esac
+        eigen "$f" || P_ETC+=("$f")
+    done < <(find "$d" -type f -print0 2>/dev/null)
+done
+for f in /etc/X11/xorg.conf /etc/apparmor.d/*; do
+    [ -f "$f" ] && ! owned "$f" && ! behalten "$f" && ! eigen "$f" && P_ETC+=("$f")
+done
+if id -nG "$U" | tr ' ' '\n' | grep -qxE 'sudo|admin'; then   # nur dann sind fremde sudo-Regeln entbehrlich
+    for f in /etc/sudoers.d/*; do
+        [ -f "$f" ] && ! owned "$f" && ! behalten "$f" && ! eigen "$f" && [ "${f##*/}" != README ] &&
+            [[ $f != *cloud-init* ]] && P_ETC+=("$f")
+    done
+else
+    note "Hinweis: $U ist nicht in der Gruppe sudo – /etc/sudoers.d bleibt unangetastet."
+fi
+# Verwaiste Verweise und Sperren (Maske = Verweis auf /dev/null) unter /etc/systemd/system
+while IFS= read -r -d '' f; do
+    if [ ! -e "$f" ] || [ "$(readlink "$f")" = /dev/null ]; then owned "$f" || P_LINK+=("$f"); fi
+done < <(find /etc/systemd/system -type l -print0 2>/dev/null)
+for s in $WERK_DIENSTE; do
+    [ "$(systemctl is-enabled "$s" 2>/dev/null)" = disabled ] && P_DIENST+=("$s")
+done
+[ -f /etc/environment ] && [ "$(cat /etc/environment)" != "$ENV_WERK" ] && P_ETC+=("/etc/environment (auf Werkszustand)")
+
+# Geänderte oder gelöschte Konfigurationsdateien von Paketen
+WEG_SET=$(printf '%s\n' "${P_PKG[@]}")
+while read -r pkg f sum; do
+    [ -n "$f" ] || continue
+    [[ $f =~ $CONF_AUSNAHMEN ]] && continue
+    grep -qxF -- "$pkg" <<< "$WEG_SET" && continue   # Paket geht ohnehin restlos
+    behalten "$f" && continue
+    if [ ! -e "$f" ] || [ "$(md5sum < "$f" | cut -d' ' -f1)" != "$sum" ]; then P_CONF+=("$pkg $f"); fi
+done < <(dpkg-query -W -f='${Package}\n${Conffiles}\n' 2>/dev/null | awk '
+    /^[^ ]/ {pkg = $1; next}
+    /^ / && $2 ~ /^[0-9a-f]{32}$/ && $3 !~ /obsolete|remove-on-upgrade/ {print pkg, $1, $2}')
+
+for f in /opt/* /opt/.[!.]*; do behalten "$f" || { [ "$f" = /opt/ki ] && [ ${#P_FEAT[@]} -gt 0 ]; } || P_OPT+=("$f"); done
+while IFS= read -r -d '' f; do
+    owned "$f" || behalten "$f" || P_LOCAL+=("$f")
+done < <(find /usr/local \( -type f -o -type l \) ! -path /usr/local/man -print0 2>/dev/null)
+for f in /var/lib/*; do
+    [ -d "$f" ] || continue; owned "$f" && continue; behalten "$f" && continue
+    [ "$(du -sm "$f" 2>/dev/null | cut -f1)" -ge 20 ] && P_VAR+=("$f")
+done
+for f in /var/spool/cron/crontabs/*; do [ -f "$f" ] && P_CRON+=("$f"); done
+
+traegt_repo() { local r; r=$(readlink -f "$1"); [ "$r" = "$REPO" ] || [[ $REPO == "$r"/* ]]; }   # das Setup selbst bleibt
+for f in "$UHOME"/* "$UHOME"/.[!.]* "$UHOME"/..?*; do
+    b=${f##*/}
+    case $b in
+        .ssh) continue ;;
+        projects|shared_data) [ "$PROJ_WEG" = 1 ] || continue ;;
+        .ki) for e in "$f"/* "$f"/.[!.]*; do traegt_repo "$e" || P_HOME+=("$e"); done; continue ;;
+    esac
+    traegt_repo "$f" && { [ "$(readlink -f "$f")" = "$REPO" ] || note "$f bleibt, weil das Setup darin liegt"; continue; }
+    [ -f "/etc/skel/$b" ] && cmp -s "/etc/skel/$b" "$f" && continue   # schon wie neu
+    behalten "$f" || P_HOME+=("$f")
+done
+if [ "$PROJ_WEG" = 0 ]; then
+    for f in "$UHOME"/projects/*/; do f=${f%/}; [ -d "$f/code" ] || P_ALT+=("${f##*/}"); done
+fi
+
+# ------------------------------------------------------------------ Vorschau
+printf '\n%sSo wird zurückgesetzt%s (Benutzer %s, Home %s)\n' "$B" "$N" "$U" "$UHOME"
+liste "KI-Workstation entfernen (setup remove-all)" "${P_FEAT[@]}"
+liste "Snaps entfernen" "${P_SNAP[@]}"
+liste "Fremde Paketquellen und Schlüssel löschen" "${P_SRC[@]}"
+[ ${#META_FEHLT[@]} -gt 0 ] && liste "Grundpakete neu installieren" "${META_FEHLT[@]}"
+liste "Pakete restlos entfernen (purge)" "${P_PKG[@]}"
+liste "Reste deinstallierter Pakete löschen" "${P_RC[@]}"
+liste "Pakete fremder Architekturen entfernen ($(dpkg --print-foreign-architectures | paste -sd' ' -))" "${P_ARCH[@]}"
+liste "Dateien in /etc ohne Paket löschen" "${P_ETC[@]}"
+liste "Verwaiste Dienst-Verweise und Sperren aufheben" "${P_LINK[@]}"
+liste "Dienste wieder einschalten (wie ab Werk)" "${P_DIENST[@]}"
+liste "Geänderte Konfigurationsdateien auf das Original zurücksetzen" "${P_CONF[@]}"
+liste "/opt leeren" "${P_OPT[@]}"
+liste "Dateien in /usr/local löschen" "${P_LOCAL[@]}"
+liste "Große Datenreste in /var/lib löschen" "${P_VAR[@]}"
+liste "Zeitpläne (crontab) löschen" "${P_CRON[@]}"
+[ ${#P_HOME[@]} -gt 0 ] && liste "Im Home löschen ($(groesse "${P_HOME[@]}"))" "${P_HOME[@]/#$UHOME/\~}"
+liste "Alte Projekte nach code/ umstellen" "${P_ALT[@]}"
+printf '\n  %sBleibt:%s Benutzer, Netzwerk, Rechnername, Zeitzone, Sprache, fstab, Bootloader-Einstellungen, ~/.ssh,\n' "$B" "$N"
+if [ "$PROJ_WEG" = 1 ]; then note "  das Setup ($REPO). ~/projects und ~/shared_data werden GELÖSCHT."
+else note "  ~/projects, ~/shared_data, das Setup ($REPO)."; fi
+[ "$SSH_BLEIBT" = 0 ] && installed openssh-server && note "  Der SSH-Server wird entfernt (behalten: --ssh-behalten)."
+mapfile -t ANDERE < <(awk -F: -v u="$U" '$3 >= 1000 && $3 < 60000 && $1 != u {print $1}' /etc/passwd)
+[ ${#ANDERE[@]} -gt 0 ] && note "  Weitere Benutzerkonten bleiben unangetastet: ${ANDERE[*]}"
+
+if [ "$VORSCHAU" = 1 ]; then printf '\n'; say "Vorschau – nichts wurde geändert."; exit 0; fi
+
+printf '\n%sDas lässt sich nicht rückgängig machen.%s Systemdateien werden gesichert, Home-Dateien nicht.\n' "$R" "$N"
+if [ "${KI_ZS_BESTAETIGUNG:-}" != ZURUECKSETZEN ]; then
+    printf '  Zum Bestätigen ZURUECKSETZEN eintippen: ' >/dev/tty
+    read -r a </dev/tty || a=""
+    [ "$a" = ZURUECKSETZEN ] || die "Abgebrochen – nichts geändert."
+fi
+
+# ------------------------------------------------------------------ Ausführen
+LOG="/var/log/ki-zuruecksetzen-$STAMP.log"
+SICHERUNG="/var/backups/ki-zuruecksetzen-$STAMP.tar.gz"
+cp "$PLAN" "$LOG.plan"
+exec > >(tee -a "$LOG") 2>&1
+export DEBIAN_FRONTEND=noninteractive
+sichern() {   # sichern <pfad…> – ins Archiv, bevor es gelöscht oder ersetzt wird
+    local x=()
+    for f in "$@"; do [ -e "$f" ] || [ -L "$f" ] && x+=("${f#/}"); done
+    [ ${#x[@]} -gt 0 ] || return 0
+    if [ -f "${SICHERUNG%.gz}" ]; then tar -C / -rf "${SICHERUNG%.gz}" "${x[@]}" 2>/dev/null
+    else tar -C / -cf "${SICHERUNG%.gz}" "${x[@]}" 2>/dev/null; fi
+}
+APT=(apt-get -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+
+if [ ${#P_FEAT[@]} -gt 0 ] && [ -x "$REPO/setup" ]; then
+    say "1. KI-Workstation entfernen"
+    env HOME="$UHOME" USER_NAME="$U" KI_DIR="$UHOME/.ki" KI_ALS_ROOT=1 KI_REPO_BLEIBT=1 SUDO="" YES=1 "$REPO/setup" remove-all --yes ||
+        warn "setup remove-all meldete Fehler – die folgenden Schritte räumen den Rest auf"
+fi
+
+say "2. Snaps und fremde Paketquellen"
+for s in "${P_SNAP[@]}"; do
+    if snap remove --purge "$s" >/dev/null 2>&1; then ok "Snap $s entfernt"; else warn "Snap $s blieb"; fi
+done
+if [ ${#P_SRC[@]} -gt 0 ]; then sichern "${P_SRC[@]}"; rm -f "${P_SRC[@]}"; ok "${#P_SRC[@]} Quellen/Schlüssel gelöscht"; fi
+apt-get update -qq || warn "apt-get update fehlgeschlagen – Internet? (für fehlende Grundpakete nötig)"
+
+say "3. Pakete auf das Grundsystem zurückführen"
+mapfile -t FEHLT < <(for p in $META; do installed "$p" || echo "$p"; done)
+if [ ${#FEHLT[@]} -gt 0 ]; then "${APT[@]}" install "${FEHLT[@]}" || die "Grundpakete ${FEHLT[*]} ließen sich nicht installieren – abgebrochen."; fi
+apt-mark showmanual | sort -u > "/var/backups/ki-zuruecksetzen-$STAMP.manuell"   # zum Nachvollziehen
+mapfile -t KEEP < <(keep_roots | sort -u)
+mapfile -t TO_AUTO < <(comm -23 <(apt-mark showmanual | sort -u) <(printf '%s\n' "${KEEP[@]}") | comm -23 - <(basis_prio))
+[ ${#TO_AUTO[@]} -gt 0 ] && apt-mark auto "${TO_AUTO[@]}" >/dev/null
+apt-mark manual "${KEEP[@]}" >/dev/null
+mapfile -t WEG < <(apt-get -s "${AR[@]}" autoremove --purge 2>/dev/null | awk '/^Purg / {print $2}')
+BAD=$(schutz_verletzt "${WEG[@]}")
+if [ -n "$BAD" ]; then
+    xargs -r apt-mark manual < "/var/backups/ki-zuruecksetzen-$STAMP.manuell" >/dev/null
+    die "Abbruch vor dem Entfernen: Grundpakete wären betroffen ($BAD). Markierungen wiederhergestellt."
+fi
+if [ ${#WEG[@]} -gt 0 ]; then
+    if "${APT[@]}" "${AR[@]}" autoremove --purge >/dev/null; then ok "${#WEG[@]} Pakete entfernt"; else warn "autoremove meldete Fehler"; fi
+fi
+mapfile -t P_RC < <(dpkg -l | awk '/^rc/ {print $2}')
+[ ${#P_RC[@]} -gt 0 ] && { "${APT[@]}" purge "${P_RC[@]}" >/dev/null && ok "${#P_RC[@]} Paketreste gelöscht"; }
+# Pakete aus gelöschten Quellen, die bleiben (Grundsystem), auf die Ubuntu-Version zurück
+while read -r p; do
+    v=$(apt-cache policy "$p" 2>/dev/null | awk '/Candidate:/ {print $2}')
+    [ -n "$v" ] && [ "$v" != "(none)" ] && "${APT[@]}" install --allow-downgrades "$p=$v" >/dev/null 2>&1 && ok "$p auf Ubuntu-Version $v"
+done < <(apt list --installed 2>/dev/null | awk -F/ '/,local\]/ {print $1}')
+mapfile -t P_ARCH < <(fremd_arch_pakete)
+if [ ${#P_ARCH[@]} -gt 0 ]; then
+    # apt hält z. B. libc6:i386 für "essenziell" – für die fremde Architektur stimmt das nicht, die eigene bleibt
+    if "${APT[@]}" --allow-remove-essential purge "${P_ARCH[@]}" >/dev/null; then ok "${#P_ARCH[@]} Pakete fremder Architekturen entfernt"
+    else warn "Pakete fremder Architekturen blieben: ${P_ARCH[*]}"; fi
+fi
+for a in $(dpkg --print-foreign-architectures); do
+    dpkg-query -W -f='${Architecture}\n' 2>/dev/null | grep -qx "$a" || { dpkg --remove-architecture "$a" && ok "Architektur $a entfernt"; }
+done
+apt-get update -qq 2>/dev/null
+
+say "4. Systemdateien"
+mapfile -t ETC_WEG < <(printf '%s\n' "${P_ETC[@]}" | grep -v '^/etc/environment ')
+if [ ${#ETC_WEG[@]} -gt 0 ]; then sichern "${ETC_WEG[@]}"; rm -f "${ETC_WEG[@]}"; ok "${#ETC_WEG[@]} Dateien ohne Paket gelöscht"; fi
+if [ -f /etc/environment ] && [ "$(cat /etc/environment)" != "$ENV_WERK" ]; then
+    sichern /etc/environment; printf '%s\n' "$ENV_WERK" > /etc/environment; ok "/etc/environment wie ab Werk"
+fi
+# Verweise erst jetzt neu suchen: gelöschte Dienstdateien hinterlassen weitere
+mapfile -t P_LINK < <(find /etc/systemd/system -type l 2>/dev/null | while read -r f; do
+    { [ ! -e "$f" ] || [ "$(readlink "$f")" = /dev/null ]; } && ! owned "$f" && echo "$f"; done)
+[ ${#P_LINK[@]} -gt 0 ] && { sichern "${P_LINK[@]}"; rm -f "${P_LINK[@]}"; ok "${#P_LINK[@]} verwaiste Verweise/Sperren entfernt"; }
+find /etc/systemd/system -mindepth 1 -type d -empty -delete 2>/dev/null
+systemctl daemon-reload 2>/dev/null
+for s in $WERK_DIENSTE; do
+    [ "$(systemctl is-enabled "$s" 2>/dev/null)" = disabled ] && systemctl enable "$s" >/dev/null 2>&1 && ok "Dienst $s wieder an"
+done
+# nur Pakete, die nach Schritt 3 noch da sind – sonst holte die Wiederherstellung sie zurück
+mapfile -t P_CONF < <(printf '%s\n' "${P_CONF[@]}" | while read -r p f; do [ -n "$p" ] && installed "$p" && echo "$p $f"; done)
+if [ ${#P_CONF[@]} -gt 0 ]; then
+    mapfile -t CF < <(printf '%s\n' "${P_CONF[@]}" | cut -d' ' -f2)
+    mapfile -t CP < <(printf '%s\n' "${P_CONF[@]}" | cut -d' ' -f1 | sort -u)
+    sichern "${CF[@]}"; rm -f "${CF[@]}"
+    if "${APT[@]}" install --reinstall -o Dpkg::Options::=--force-confmiss "${CP[@]}" >/dev/null; then
+        ok "${#CF[@]} Konfigurationsdateien auf das Original zurückgesetzt"
+    else warn "Konfigurationsdateien nicht alle zurückgesetzt (Download?) – gesichert in $SICHERUNG"; fi
+fi
+command -v ldconfig >/dev/null && ldconfig
+
+say "5. /opt, /usr/local, Datenreste"
+[ ${#P_OPT[@]} -gt 0 ] && { rm -rf --one-file-system "${P_OPT[@]}"; ok "/opt geleert"; }
+if [ ${#P_LOCAL[@]} -gt 0 ]; then
+    rm -f "${P_LOCAL[@]}"
+    # leere Ordner weg – außer dem Grundgerüst, das Ubuntu anlegt
+    find /usr/local -mindepth 1 -depth -type d -empty 2>/dev/null | grep -vE \
+        '^/usr/local/(bin|etc|games|include|lib|libexec|sbin|share|src|share/(man|ca-certificates|xml|sgml)(/.*)?|lib/python3[.0-9]*(/dist-packages)?)$' |
+        xargs -r rmdir 2>/dev/null
+    ok "${#P_LOCAL[@]} Dateien in /usr/local gelöscht"
+    command -v update-ca-certificates >/dev/null && update-ca-certificates --fresh >/dev/null 2>&1
+fi
+[ ${#P_VAR[@]} -gt 0 ] && { rm -rf --one-file-system "${P_VAR[@]}"; ok "Datenreste in /var/lib gelöscht"; }
+[ ${#P_CRON[@]} -gt 0 ] && { sichern "${P_CRON[@]}"; rm -f "${P_CRON[@]}"; ok "Crontabs gelöscht"; }
+apt-get clean
+journalctl --vacuum-size=50M >/dev/null 2>&1
+
+say "6. Home von $U"
+[ ${#P_HOME[@]} -gt 0 ] && { rm -rf --one-file-system "${P_HOME[@]}"; ok "${#P_HOME[@]} Einträge gelöscht"; }
+for f in /etc/skel/.[!.]* /etc/skel/*; do
+    rm -rf "${UHOME:?}/${f##*/}"; cp -a "$f" "$UHOME/" && chown -R "$U:$UGRP" "$UHOME/${f##*/}"
+done
+ok "Anmeldedateien wie neu (.profile, .bashrc, .bash_logout)"
+chown "$U:$UGRP" "$UHOME"
+[ -d "$UHOME/.ki" ] && chown "$U:$UGRP" "$UHOME/.ki"
+if [ ${#P_ALT[@]} -gt 0 ]; then
+    runuser -u "$U" -- env HOME="$UHOME" "$REPO/features/basis/bin/ki" umstellen --alle || warn "Umstellen der alten Projekte unvollständig"
+fi
+[ -f "${SICHERUNG%.gz}" ] && gzip -f "${SICHERUNG%.gz}"
+
+printf '\n'
+say "Fertig: auf dem Stand einer frischen Installation."
+[ -f "$SICHERUNG" ] && note "Gesicherte Systemdateien: $SICHERUNG"
+note "Protokoll: $LOG"
+note "Jetzt neu starten (sudo reboot) – oder gleich installieren: $REPO/install.sh"

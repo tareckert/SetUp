@@ -19,9 +19,9 @@ expect() { if [ "$2" = "$3" ]; then pass "$1"; else nok "$1: erwartet '$3', beko
 
 cd "$REPO" || exit 1
 echo "1. Statische Prüfungen"
-BASH_FILES=(setup core/lib.sh core/ui.sh features/*/feature.sh features/basis/bin/ki features/menue/bin/ki-menu
-            features/menue/bin/ki-einstellungen features/dateien/bin/ki-usb features/pycharm/bin/ki-pycharm
-            features/oberflaeche/bin/ki-fenster tests/run.sh tests/stub)
+BASH_FILES=(setup install.sh zuruecksetzen core/lib.sh core/ui.sh features/*/feature.sh features/basis/bin/ki
+            features/menue/bin/ki-menu features/menue/bin/ki-einstellungen features/dateien/bin/ki-usb
+            features/pycharm/bin/ki-pycharm features/oberflaeche/bin/ki-fenster tests/run.sh tests/stub tests/system.sh)
 SH_FILES=(features/basis/login.sh features/oberflaeche/start.sh features/oberflaeche/xinitrc
           features/oberflaeche/bin/ki-start features/oberflaeche/bin/ki-anzeige features/oberflaeche/bin/ki-statusbar
           features/dateien/bin/ki-dateien features/monitor/bin/ki-top features/menue/ki-power
@@ -36,6 +36,13 @@ check "Python (ki-mount, Vorlagen)" python3 -c 'import ast, sys; [ast.parse(open
     features/dateien/ki-mount features/basis/templates/*/*.py
 if command -v i3 >/dev/null 2>&1; then
     check "i3-Konfiguration gültig" env HOME=/nonexistent i3 -C -c features/oberflaeche/i3.conf
+fi
+check "install.sh --help" bash -c "bash install.sh --help | grep -q zuruecksetzen"
+check "zuruecksetzen --help" bash -c "./zuruecksetzen --help | grep -qi vorschau"
+if [ "$(id -u)" -ne 0 ]; then
+    check "zuruecksetzen verlangt sudo" bash -c "! ./zuruecksetzen --vorschau 2>&1 | grep -q Untersuche"
+else
+    check "install.sh verweigert root" bash -c "! bash install.sh --kein-neustart </dev/null 2>/dev/null"
 fi
 mapfile -t order < <(sed -n 's/^ORDER=(\(.*\))$/\1/p' setup | tr ' ' '\n')
 dirs=$(for d in features/*/; do d=${d%/}; echo "${d##*/}"; done | sort | paste -sd' ')
@@ -79,7 +86,8 @@ cat > "$STUB_PYCHARM" <<'SH'
 #!/bin/sh
 env > "$HOME/ide-env.txt"
 touch "$HOME/.config/JetBrains/marker-$KI_PROJECT"
-cp /bin/sleep "$HOME/restarter"
+# Schein-Restarter: ein Skript (unter uutils ist /bin/sleep ein Sammelprogramm und taugt nicht als Kopie)
+printf '#!/bin/sh\nsleep "$1"\n' > "$HOME/restarter"; chmod +x "$HOME/restarter"
 "$HOME/restarter" "${KI_TEST_IDE_SLEEP:-3}" &
 exit 0
 SH
@@ -252,7 +260,7 @@ if command -v Xvfb >/dev/null && command -v i3 >/dev/null && command -v urxvt >/
         Xvfb :97 -screen 0 1920x1080x24 >/dev/null 2>&1 & xv=$!
         for _ in $(seq 20); do xset q >/dev/null 2>&1 && break; sleep 0.25; done
         i3 -c "$REPO/features/oberflaeche/i3.conf" >"$T/i3.log" 2>&1 & i3p=$!
-        # shellcheck disable=SC2317  # win/shown laufen über waitfor (eval)
+        # shellcheck disable=SC2317,SC2329  # win/shown laufen über waitfor (eval)
         win() {   # "fläche|titel|x|breite" je Fenster
             i3-msg -t get_tree 2>/dev/null | python3 -c '
 import json, sys
@@ -261,9 +269,9 @@ def walk(n, ws=None):
     if n.get("window") and ws != "__i3_scratch" and ws: print("%s|%s|%s|%s" % (ws, n.get("name"), n["rect"]["x"], n["rect"]["width"]))
     for k in n.get("nodes", []) + n.get("floating_nodes", []): walk(k, ws)
 walk(json.load(sys.stdin))'; }
-        # shellcheck disable=SC2317
+        # shellcheck disable=SC2317,SC2329
         shown() { i3-msg -t get_workspaces | python3 -c 'import json,sys; print(next(w["name"] for w in json.load(sys.stdin) if w["focused"]))'; }
-        # shellcheck disable=SC2317  # wird über check aufgerufen
+        # shellcheck disable=SC2317,SC2329  # wird über check aufgerufen
         waitfor() { for _ in $(seq 40); do eval "$1" >/dev/null 2>&1 && return 0; sleep 0.25; done; return 1; }
         check "Menü-Fenster erscheint auf der Fläche Menü" waitfor 'win | grep -q "^1:Menü|"'
         ki fenster --titel FensterA -- sleep 60

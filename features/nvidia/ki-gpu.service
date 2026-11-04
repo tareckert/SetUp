@@ -8,6 +8,10 @@ ConditionPathExists=/usr/bin/nvidia-smi
 
 [Service]
 Type=oneshot
+# CUDA braucht /dev/nvidia-uvm. Im Kerker lässt es sich nicht nachträglich anlegen (kein setuid),
+# darum hier beim Booten sicherstellen; "-" = Fehler ignorieren (z. B. wenn es den Helfer nicht gibt)
+ExecStartPre=-/sbin/modprobe nvidia-uvm
+ExecStartPre=-/usr/bin/nvidia-modprobe -u -c=0
 ExecStart=/usr/bin/nvidia-smi -pm 1
 RemainAfterExit=yes
 

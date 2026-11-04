@@ -6,7 +6,7 @@ set -uo pipefail
 S=${STUB_STATE:?}
 name=${0##*/}
 printf '%s %s\n' "$name" "$*" >> "$S/calls.log"
-touch "$S/installed" "$S/manual" "$S/enabled" "$S/swaps"
+touch "$S/installed" "$S/manual" "$S/enabled" "$S/swaps" "$S/byapt"
 
 add()    { grep -qxF -- "$2" "$S/$1" || echo "$2" >> "$S/$1"; }
 del()    { grep -vxF -- "$2" "$S/$1" > "$S/$1.tmp"; mv "$S/$1.tmp" "$S/$1"; }
@@ -14,7 +14,16 @@ has()    { grep -qxF -- "$2" "$S/$1"; }
 
 case $name in
     apt-get)
-        args=(); for a in "$@"; do case $a in -*|DEBIAN_FRONTEND=*) ;; *) args+=("$a") ;; esac; done
+        args=(); sim=0 skip=0
+        for a in "$@"; do
+            [ $skip = 1 ] && { skip=0; continue; }
+            case $a in -s) sim=1 ;; -o) skip=1 ;; -*|DEBIAN_FRONTEND=*) ;; *) args+=("$a") ;; esac
+        done
+        if [ $sim = 1 ]; then   # nur anzeigen, was autoremove entfernen würde
+            [ "${args[0]:-}" = autoremove ] &&
+                while read -r p; do has manual "$p" || ! has installed "$p" || echo "Purg $p [1.0]"; done < "$S/byapt"
+            exit 0
+        fi
         case ${args[0]:-} in
             install) for p in "${args[@]:1}"; do add installed "$p"; add manual "$p"; add byapt "$p"; done ;;
             purge|remove) for p in "${args[@]:1}"; do del installed "$p"; del manual "$p"; done ;;
@@ -31,7 +40,13 @@ case $name in
             policy) echo "  Candidate: 1.0" ;;
             show) exit 0 ;;
         esac ;;
-    dpkg-query) p=${!#}; has installed "$p" && printf 'install ok installed' ;;
+    dpkg-query)
+        last=${!#}
+        if [[ $last == -f=* ]]; then                         # alle installierten Pakete
+            while read -r p; do [ -n "$p" ] && echo "installed $p"; done < "$S/installed"
+        elif [[ $* == *db:Status-Status* ]]; then has installed "$last" && printf 'installed'
+        elif [ "${1:-}" = -S ]; then exit 1                  # gehört keinem Paket
+        else has installed "$last" && printf 'install ok installed'; fi ;;
     systemctl)
         args=(); for a in "$@"; do case $a in --now|--quiet|-q) ;; *) args+=("$a") ;; esac; done
         case ${args[0]:-} in

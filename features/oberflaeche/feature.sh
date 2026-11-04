@@ -7,6 +7,8 @@ NEEDS="basis"
 PACKAGES="xserver-xorg libgl1-mesa-dri xinit xauth x11-xserver-utils i3-wm i3status rxvt-unicode fonts-dejavu-core fonts-jetbrains-mono"
 
 feature_install() {
+    # fontconfig legt /usr/local/share/fonts an – beim Entfernen wieder weg, wenn leer
+    [ -d "$KI_ROOT/usr/local/share/fonts" ] || m_add mkdir /usr/local/share/fonts
     apt_install $PACKAGES
     mkdir -p "$FDIR"
     [ -f "$FDIR/einstellungen.conf" ] || cp "$FSRC/einstellungen.conf" "$FDIR/einstellungen.conf"

@@ -10,6 +10,7 @@ PACKAGES="git curl ca-certificates nano less procps bubblewrap rsync unzip build
 bwrap_ok() { bwrap --unshare-user --uid "$(id -u)" --gid "$(id -g)" --ro-bind / / true 2>/dev/null; }
 
 feature_install() {
+    local f
     apt_install $PACKAGES
     # Ubuntu sperrt unprivilegierte User-Namespaces; nur falls bwrap scheitert, eine Freigabe
     if ! bwrap_ok; then
@@ -23,6 +24,14 @@ feature_install() {
     user_line .profile "KI_REPO='$REPO'; [ -f \"\$KI_REPO/features/basis/login.sh\" ] && . \"\$KI_REPO/features/basis/login.sh\""
     user_line .bashrc "[ -f '$REPO/features/basis/bashrc.sh' ] && . '$REPO/features/basis/bashrc.sh'"
     ok "Anmeldung: je eine Zeile in ~/.profile und ~/.bashrc"
+    # Gibt es ~/.bash_profile oder ~/.bash_login, liest bash ~/.profile nicht mehr – dann fehlten
+    # PATH und Autostart. Eine Zeile holt ~/.profile dazu (wird beim Entfernen wieder gelöscht).
+    for f in .bash_profile .bash_login; do
+        if [ -f "$HOME/$f" ] && ! grep -q '\.profile' "$HOME/$f"; then
+            user_line "$f" '[ -f "$HOME/.profile" ] && . "$HOME/.profile"'
+            note "~/$f lädt jetzt auch ~/.profile"
+        fi
+    done
 
     # Arbeitsordner – gehören dir und bleiben auch beim Entfernen erhalten
     mkdir -p "$HOME/projects" "$HOME/shared_data/datasets" "$HOME/shared_data/models" "$FDIR/vorlagen"

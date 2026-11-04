@@ -9,11 +9,14 @@ PACKAGES="gum"
 feature_install() {
     local tmp dir
     if ! grep -q 'Candidate: [0-9]' <<< "$(apt-cache policy gum 2>/dev/null)"; then
+        # Schlüssel als .asc – apt liest ihn direkt, gpg ist auf dem minimierten Server nicht dabei
         tmp=$(mktemp)
-        curl -fsSL https://repo.charm.sh/apt/gpg.key | gpg --dearmor > "$tmp" || { rm -f "$tmp"; fail "Charm-Schlüssel nicht geladen"; }
-        sys_put "$tmp" /etc/apt/keyrings/ki-charm.gpg 0644; rm -f "$tmp"
+        if ! curl -fsSL https://repo.charm.sh/apt/gpg.key -o "$tmp" || ! grep -q 'BEGIN PGP PUBLIC KEY' "$tmp"; then
+            rm -f "$tmp"; fail "Charm-Schlüssel nicht geladen (Internet?)"
+        fi
+        sys_put "$tmp" /etc/apt/keyrings/ki-charm.asc 0644; rm -f "$tmp"
         sys_text /etc/apt/sources.list.d/ki-charm.list \
-            "deb [signed-by=/etc/apt/keyrings/ki-charm.gpg] https://repo.charm.sh/apt/ * *"
+            "deb [signed-by=/etc/apt/keyrings/ki-charm.asc] https://repo.charm.sh/apt/ * *"
         must $SUDO apt-get update -qq
     fi
     apt_install $PACKAGES

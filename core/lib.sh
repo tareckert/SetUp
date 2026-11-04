@@ -16,6 +16,8 @@
 #   dir <pfad>                           Programmordner unter /opt/ki
 #   upath <pfad>                         Datei/Ordner, den ein Programm im Home anlegt (relativ zu ~)
 #   pkg <paket>                          apt-Paket, das dieses Feature neu installiert hat
+#   varrest <pfad>                       Ordner in /var/lib, den Pakete zur Laufzeit angelegt haben
+#                                        (wird nach dem Entfernen der Pakete gelöscht, wenn ihn keins mehr besitzt)
 
 # shellcheck disable=SC2086,SC2034  # $SUDO absichtlich ungequotet (leer in Tests); CHANGED lesen die Features
 KI_ROOT=${KI_ROOT:-}          # Präfix für alle Systempfade – nur für Tests
@@ -186,7 +188,13 @@ user_path() {   # user_path <pfad relativ zu ~> – Pfad, den ein Programm selbs
 apt_install() {   # nur die genannten Pakete, ohne "Empfehlungen" – hält das System schlank
     local missing=() p
     for p in "$@"; do
-        [ "$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" = "install ok installed" ] || missing+=("$p")
+        if [ "$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" = "install ok installed" ]; then
+            # Von install.sh nur fürs Holen des Setups installiert (KI_UEBERNEHMEN, z. B. git): übernehmen,
+            # damit es beim Entfernen der Funktion wieder geht – ./setup merkt sich neue manuelle Pakete
+            [[ " ${KI_UEBERNEHMEN:-} " == *" $p "* ]] && $SUDO apt-mark manual "$p" >/dev/null 2>&1
+        else
+            missing+=("$p")
+        fi
     done
     [ ${#missing[@]} -eq 0 ] && return 0
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}" ||
@@ -198,6 +206,34 @@ apt_install_optional() {   # einzeln, unbekannte Paketnamen werden übersprungen
         apt-cache show "$p" >/dev/null 2>&1 || { note "Paket $p gibt es hier nicht – übersprungen"; continue; }
         apt_install "$p"
     done
+}
+
+# Verwaiste Pakete entfernen – aber nur, wenn apt dabei kein Grundpaket mitnähme. Das passiert, wenn
+# vorher jemand ein Metapaket wie ubuntu-server-minimal entfernt hat: dann gelten dessen Abhängigkeiten
+# (DNS, sudo, lvm2 …) als verwaist und ein blindes "autoremove" würde das System beschädigen.
+PROTECT_PKGS="systemd systemd-sysv systemd-resolved udev dbus netplan.io sudo sudo-rs apt dpkg login passwd
+    openssh-server network-manager wpasupplicant cloud-init cryptsetup cryptsetup-initramfs lvm2 mdadm curl
+    ca-certificates ubuntu-minimal ubuntu-server-minimal initramfs-tools shim-signed grub-efi-amd64-signed
+    grub-efi-amd64 grub-pc linux-firmware"
+protect_re() {   # Grundpakete und der laufende Kernel als regulärer Ausdruck
+    local p
+    # shellcheck disable=SC2086  # Liste absichtlich wortweise
+    p=$(printf '%s\n' $PROTECT_PKGS "linux-image-$(uname -r)" "linux-modules-$(uname -r)" | sed 's/[.+]/\\&/g' | paste -sd'|' -)
+    printf '^(%s)$' "$p"
+}
+# Vorschläge (Suggests) halten hier nichts am Leben: "apt" schlägt dpkg-dev vor, das hielte sonst
+# build-essential, gcc, git … für immer auf dem System. Auf einem frischen Ubuntu ändert das nichts.
+AUTOREMOVE_OPTS=(-o APT::AutoRemove::SuggestsImportant=false)
+safe_autoremove() {   # safe_autoremove [paket…] – genannte Pakete dürfen gehen, auch wenn sie geschützt sind
+    local plan bad
+    plan=$($SUDO apt-get -s "${AUTOREMOVE_OPTS[@]}" autoremove --purge 2>/dev/null | awk '/^(Purg|Remv) / {print $2}')
+    [ -n "$plan" ] || return 0
+    bad=$(grep -E "$(protect_re)" <<< "$plan" | grep -vxF -f <(printf '%s\n' "$@" "-") | paste -sd' ' -)
+    if [ -n "$bad" ]; then
+        err "apt würde Grundpakete entfernen ($bad) – Aufräumen übersprungen. Ansehen: apt-get -s autoremove"
+        return 1
+    fi
+    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get "${AUTOREMOVE_OPTS[@]}" autoremove --purge -y >/dev/null
 }
 
 # ------------------------------------------------------------------ Rückgängig machen
@@ -227,4 +263,15 @@ undo_manifest() {
             pkg)     UNDO_PKGS+=("$a") ;;
         esac
     done < <(tac "$man")
+}
+# Nach dem Entfernen der Pakete: Laufzeit-Ordner in /var/lib, die zu keinem Paket mehr gehören
+undo_varrest() {   # undo_varrest <manifest>
+    local a
+    [ -f "$1" ] || return 0
+    while IFS=$'\t' read -r _ a; do
+        case $a in /var/lib/?*) ;; *) continue ;; esac
+        [ -e "$KI_ROOT$a" ] || continue
+        dpkg-query -S "$a" >/dev/null 2>&1 && continue
+        $SUDO rm -rf "$KI_ROOT$a"
+    done < <(grep $'^varrest\t' "$1")
 }

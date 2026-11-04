@@ -73,9 +73,11 @@ in_order() {   # Funktionen in Installationsreihenfolge sortieren
     for f in "${ORDER[@]}"; do in_list "$f" "$@" && printf '%s\n' "$f"; done
 }
 manual_pkgs() { apt-mark showmanual 2>/dev/null | sort; }
+installed_pkgs() { dpkg-query -W -f='${db:Status-Status} ${Package}\n' 2>/dev/null | awk '$1 == "installed" {print $2}' | sort; }
+var_lib_entries() { find "$KI_ROOT/var/lib" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | sort; }
 
 preflight() {
-    if [ "$(id -u)" -eq 0 ] && [ -z "$KI_ROOT" ]; then
+    if [ "$(id -u)" -eq 0 ] && [ -z "$KI_ROOT" ] && [ "${KI_ALS_ROOT:-0}" != 1 ]; then
         err "Bitte als normaler Benutzer starten – sudo wird bei Bedarf gefragt."; exit 1
     fi
     if [ -n "$SUDO" ]; then $SUDO -v || exit 1; fi
@@ -93,10 +95,12 @@ apt_update_once() {
 
 # ------------------------------------------------------------------ Installieren / Entfernen
 install_one() {
-    local f=$1 before after rc man="$KI_DIR/$1/.manifest" p
+    local f=$1 before after allbefore varbefore rc man="$KI_DIR/$1/.manifest" p
     printf '\n%s[%s]%s %s\n' "$C_B" "$f" "$C_0" "$(meta "$f" DESC)"
     mkdir -p "$KI_DIR/$f"
     before=$(manual_pkgs)
+    allbefore=$(installed_pkgs)
+    varbefore=$(var_lib_entries)
     (
         FEATURE=$f FSRC="$REPO/features/$f" FDIR="$KI_DIR/$f" MANIFEST=$man
         touch "$MANIFEST"
@@ -110,6 +114,15 @@ install_one() {
     while IFS= read -r p; do
         [ -n "$p" ] && ! grep -qxF "pkg	$p" "$man" && printf 'pkg\t%s\n' "$p" >> "$man"
     done < <(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after"))
+    # Mitinstallierte Abhängigkeiten ebenfalls merken – manche hält apt sonst über eine bloße
+    # "Empfehlung" eines Grundpakets für immer (z. B. libgpm2 über ncurses)
+    while IFS= read -r p; do
+        [ -n "$p" ] && ! grep -qxE "(pkg|dep)	$p" "$man" && printf 'dep\t%s\n' "$p" >> "$man"
+    done < <(comm -13 <(printf '%s\n' "$allbefore") <(installed_pkgs))
+    # Neue Ordner in /var/lib (z. B. von Paketen zur Laufzeit angelegt) – beim Entfernen räumen wir sie weg
+    while IFS= read -r p; do
+        [ -n "$p" ] && ! grep -qxF "varrest	/var/lib/$p" "$man" && printf 'varrest\t/var/lib/%s\n' "$p" >> "$man"
+    done < <(comm -13 <(printf '%s\n' "$varbefore") <(var_lib_entries))
     if [ $rc -eq 0 ]; then
         printf '%s %s\n' "$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo -)" "$(date '+%F %T')" \
             > "$KI_DIR/$f/.installed"
@@ -138,15 +151,16 @@ remove_one() {
         [ "$o" = "$f" ] && continue
         installed "$o" || continue
         for p in $(meta "$o" PACKAGES); do wanted+=("$p"); done
-        while IFS=$'\t' read -r _ p; do wanted+=("$p"); done < <(grep '^pkg	' "$KI_DIR/$o/.manifest" 2>/dev/null)
+        while IFS=$'\t' read -r _ p; do wanted+=("$p"); done < <(grep -E '^(pkg|dep)	' "$KI_DIR/$o/.manifest" 2>/dev/null)
     done
     for p in "${UNDO_PKGS[@]}"; do in_list "$p" "${wanted[@]}" || release+=("$p"); done
     if [ ${#release[@]} -gt 0 ]; then
         note "Pakete abgeben: ${release[*]}"
         $SUDO apt-mark auto "${release[@]}" >/dev/null 2>&1
-        $SUDO env DEBIAN_FRONTEND=noninteractive apt-get autoremove --purge -y >/dev/null ||
-            err "apt-get autoremove fehlgeschlagen"
+        safe_autoremove "${release[@]}" || err "Pakete nicht entfernt – sie bleiben als automatisch installiert markiert"
     fi
+    purge_leftover_deps "$dir/.manifest" "${wanted[@]}"
+    undo_varrest "$dir/.manifest"
     $SUDO systemctl daemon-reload >/dev/null 2>&1
     known "$f" && run_hook feature_post_remove
     if [ "$KEEP" = 1 ]; then
@@ -156,6 +170,22 @@ remove_one() {
         rm -rf "$dir"
         ok "$f restlos entfernt"
     fi
+}
+
+# Abhängigkeiten dieser Funktion, die apt trotz autoremove behält (nur noch "empfohlen"), gezielt
+# entfernen – aber nur, wenn dabei nichts anderes mitginge
+purge_leftover_deps() {   # purge_leftover_deps <manifest> <noch gebrauchte pakete…>
+    local man=$1 p left=() plan; shift
+    while IFS=$'\t' read -r _ p; do
+        [ "$(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null)" = installed ] || continue
+        in_list "$p" "$@" || left+=("$p")
+    done < <(grep -E '^(pkg|dep)	' "$man" 2>/dev/null)
+    [ ${#left[@]} -gt 0 ] || return 0
+    plan=$($SUDO apt-get -s purge "${left[@]}" 2>/dev/null | awk '/^Purg / {print $2}')
+    if grep -qvxF -f <(printf '%s\n' "${left[@]}") <<< "$plan"; then
+        note "Bleiben, weil andere Pakete sie brauchen: ${left[*]}"; return 0
+    fi
+    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get purge -y "${left[@]}" >/dev/null && note "Reste entfernt: ${left[*]}"
 }
 
 summary_of() {   # Kurzfassung des Manifests für die Rückfrage
@@ -341,6 +371,7 @@ case $cmd in
         REMOVE_ALL=1
         mapfile -t all < <(for f in "${ORDER[@]}"; do if installed "$f" || partial "$f"; then echo "$f"; fi; done)
         [ ${#all[@]} -eq 0 ] && { say "Nichts installiert."; exit 0; }
-        do_remove "${all[@]}" && say "Zum Schluss noch das Repo löschen: rm -rf $REPO  (~/projects und ~/shared_data bleiben)" ;;
+        do_remove "${all[@]}" || exit 1
+        [ "${KI_REPO_BLEIBT:-0}" = 1 ] || say "Zum Schluss noch das Repo löschen: rm -rf $REPO  (~/projects und ~/shared_data bleiben)" ;;
     *) err "Unbekannter Befehl: $cmd (./setup --help)"; exit 2 ;;
 esac

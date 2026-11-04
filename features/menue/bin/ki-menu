@@ -252,11 +252,14 @@ project_actions() {   # $1 Projekt
         items+=("Pakete installieren …" "Job-Logs")
         can_ide && items+=("PyCharm-Log")
         items+=("Cache leeren …" "Umbenennen" "Löschen" "Zurück")
+        # Projekt aus der ersten Fassung (Code ohne code/-Ordner): erst umziehen
+        [ -d "$S_PROJECTS/$p/code" ] || items=("Auf aktuelles Layout umstellen (Code nach code/)" "${items[@]}")
         c=$(ui_choose "Projekt $p" "${items[@]}") || return
         case $c in
             "In PyCharm"*) run_open "$p"; return ;;
             Terminal*)     run_shell "$p" ;;
             "Im Datei"*)   run_files "$S_PROJECTS/$p/code" ;;
+            "Auf aktuelles"*) clear_screen; "$KI" umstellen "$p"; pause ;;
             Pakete*)       install_packages "$p" ;;
             Job-Logs)      if "$KI" jobs "$p" 2>/dev/null | grep -q .; then show_log "$p"
                            else say_err "Noch keine Jobs in $p."; pause; fi ;;

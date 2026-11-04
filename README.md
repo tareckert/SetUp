@@ -31,10 +31,42 @@ und alles lässt sich einzeln installieren und **restlos** wieder entfernen.
                  Ausschalten
 ```
 
-## Neu aufsetzen – Schritt für Schritt, ohne SSH
+## Installieren – ein Befehl
 
-**Vorher:** Alles, was du behalten willst (z. B. die `code`-Ordner alter Projekte, ohne `.venv`), auf
-einen USB-Stick kopieren. Beim Installieren wird die Ubuntu-Partition formatiert.
+**Frisch installiertes Ubuntu Server 26.04 (minimized):** an der Konsole anmelden, Netzwerkkabel
+dran, dann:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/tareckert/SetUp/main/install.sh | bash
+```
+
+Das Skript fragt einmal nach deinem Passwort, holt das Setup nach `~/.ki/system`, bringt Ubuntu auf
+den neuesten Stand, zeigt die Standardauswahl (`n` = selbst auswählen), installiert alles und startet
+neu – danach geht es direkt ins Menü. Dauer: 15–40 Minuten.
+
+**Schon benutztes Ubuntu (auch mit einer älteren Fassung dieses Setups) – erst wie frisch machen,
+dann einrichten:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/tareckert/SetUp/main/install.sh | bash -s -- --zuruecksetzen
+```
+
+Vorher zeigt es genau an, was verschwindet, und wartet, bis du `ZURUECKSETZEN` eintippst. Entfernt
+werden fremde Pakete und Paketquellen, Dienste, Einstellungen und Reste in `/etc`, `/opt`,
+`/usr/local` und im Home. **Bleiben:** `~/projects`, `~/shared_data`, `~/.ssh`, Benutzer, Netzwerk,
+Rechnername, Sprache, Partitionen und Bootloader. Projekte der ersten Fassung (Code ohne
+`code/`-Ordner) werden dabei umgestellt; gelöschte Systemdateien landen gesichert in `/var/backups`.
+Nur ansehen, ohne etwas zu ändern: `sudo ~/.ki/system/zuruecksetzen --vorschau`.
+Bitte direkt am PC starten (nicht per SSH, nicht aus der Oberfläche: dort erst Strg+Alt+F2).
+
+Weitere Optionen: `--auswahl` (Funktionen selbst wählen), `--ja` (keine Rückfragen),
+`--kein-neustart`, beim Zurücksetzen `--projekte-loeschen`, `--ssh-behalten` – alles in
+`install.sh --help`.
+
+### Ubuntu installieren (vorher)
+
+**Vorher:** Alles, was du behalten willst, auf einen USB-Stick – beim Installieren wird die
+Ubuntu-Partition formatiert. (Beim Zurücksetzen statt Neuinstallation bleiben Projekte ohnehin.)
 
 1. **Ubuntu Server 26.04 installieren** (USB-Stick, z. B. mit Rufus im DD-Modus):
    - Sprache Deutsch, Tastatur Deutsch, Variante **Ubuntu Server (minimized)**
@@ -42,24 +74,15 @@ einen USB-Stick kopieren. Beim Installieren wird die Ubuntu-Partition formatiert
    - Speicher: *Benutzerdefiniert* → die bisherige Ubuntu-Partition als **ext4** formatieren, Einhängepunkt `/`.
      Die EFI-Partition als `/boot/efi` nutzen, **nicht** formatieren. Windows-Partitionen nicht anfassen.
    - Rechnername `tserv`, Benutzer `tb`; **OpenSSH nicht nötig**; keine Snaps
-2. **Nach dem Neustart** auf der Konsole anmelden und das Setup holen:
-   ```bash
-   sudo apt update && sudo apt install -y git
-   git clone -b main https://github.com/tareckert/SetUp ~/.ki/system
-   ```
-   (Ohne Netz: Repo per USB-Stick nach `~/.ki/system` kopieren –
-   `sudo mount /dev/sdb1 /mnt && cp -r /mnt/SetUp ~/.ki/system && sudo umount /mnt`.)
-3. **Funktionen wählen und installieren:**
-   ```bash
-   ~/.ki/system/setup
-   ```
-   Die Liste zeigt alle Funktionen mit sinnvoller Vorauswahl. Nummern eintippen schaltet sie um, Enter
-   installiert. Dauert je nach Leitung 15–30 Minuten; ein paar Fragen kommen unterwegs.
-4. `sudo reboot` – danach startet der PC direkt ins Menü.
-5. Alte Projekte zurückholen: Menü → *Dateien & USB* → USB-Stick einbinden, dann
+2. Nach dem Neustart anmelden und den Befehl von oben eingeben.
+3. Alte Projekte zurückholen: Menü → *Dateien & USB* → USB-Stick einbinden, dann
    *Neues Projekt* → *Vorhandenen Ordner übernehmen*.
-6. Wie alles zusammenspielt: Menü → *Hilfe & Erste Schritte* (auch hier:
+4. Wie alles zusammenspielt: Menü → *Hilfe & Erste Schritte* (auch hier:
    [docs/ERSTE-SCHRITTE.md](docs/ERSTE-SCHRITTE.md)).
+
+Ohne Internet bei der Einrichtung: Repo per USB-Stick nach `~/.ki/system` kopieren
+(`sudo mount /dev/sdb1 /mnt && cp -r /mnt/SetUp ~/.ki/system && sudo umount /mnt`) und
+`~/.ki/system/install.sh` starten – für die Pakete braucht es dann aber doch Netz.
 
 Windows startest du über das Boot-Menü der Firmware (ASRock: **F11** beim Einschalten), falls es im
 GRUB-Menü fehlt – am Bootloader ändert dieses Setup nichts.
@@ -70,7 +93,7 @@ GRUB-Menü fehlt – am Bootloader ändert dieses Setup nichts.
 |---|---|---|
 | `basis` | immer | `ki`-Befehl, Kerker (bubblewrap), Python, Projektvorlagen, Git für alle Projekte |
 | `netz` | ja | IPv4 vor IPv6 – gegen abbrechende Downloads bei halbem IPv6 |
-| `schlank` | ja | cloud-init, snapd, unnötige Dienste und automatische Updates aus |
+| `schlank` | ja | cloud-init, snapd, unnötige Dienste und automatische Updates aus (snapd bleibt installiert, läuft aber nicht) |
 | `speicher` | ja | zram (komprimierter RAM-Swap), earlyoom gegen Einfrieren, Journal-Limit |
 | `nvidia` | ja | NVIDIA-Treiber + Persistence Mode |
 | `uv` | ja | schnelle Python-Paketinstallation ohne Doppelkopien |
@@ -87,7 +110,8 @@ GRUB-Menü fehlt – am Bootloader ändert dieses Setup nichts.
 
 Später ändern: Menü → *Einstellungen* → *Funktionen verwalten*, oder `ki setup` (gleiche Liste wie
 bei der Installation). Einzeln: `ki setup install igpu`, `ki setup remove node`.
-Was eine Funktion angelegt hat: `ki setup files <name>`. Alles entfernen: `ki setup remove-all`.
+Was eine Funktion angelegt hat: `ki setup files <name>`. Alles entfernen: `ki setup remove-all` –
+danach ist das System wieder genau wie frisch installiert (im Systemtest mit echtem Ubuntu 26.04 geprüft).
 
 ## Ordnung
 
@@ -145,10 +169,14 @@ als Reiter · **Win+R** Größe · **Win+O** auf den zweiten Monitor. Alles Weit
 ## Aufbau des Repos
 
 ```
+install.sh         ein Befehl: Setup holen, ggf. zurücksetzen, Ubuntu aktualisieren, installieren
+zuruecksetzen      benutztes Ubuntu auf den Stand einer frischen Installation bringen (mit Vorschau)
 setup              Funktionen installieren / entfernen / aktualisieren
 core/lib.sh        Buchführung: jede Änderung außerhalb von ~/.ki/<funktion> landet im Manifest
 core/ui.sh         Menü-Bausteine (gum, mit Notfallmodus)
 features/<name>/   je Funktion: feature.sh, ihre Vorlagen und Befehle (bin/ki-…)
-tests/run.sh       137 Prüfungen: Lint, Installieren→Entfernen ohne Rückstände, Kerker mit bubblewrap,
+tests/run.sh       ~140 Prüfungen: Lint, Installieren→Entfernen ohne Rückstände, Kerker mit bubblewrap,
                    Git/Pakete/Jobs/Vorlagen, echte Oberfläche (i3 + urxvt auf virtuellem Bildschirm)
+tests/system.sh    echtes Ubuntu 26.04 (debootstrap): Testsuite darin, install.sh per Pipe, remove-all
+                   und zuruecksetzen müssen genau den frisch installierten Zustand ergeben
 ```

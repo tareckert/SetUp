@@ -1,7 +1,8 @@
 # KI-Workstation – Systemdokumentation v3
 
-Stand: 30.10.2026 · v3.1: Code-Umgebung ohne Vorwissen (Git, Pakete, PyCharm-Erststart), Vorlage llm,
-Hilfe „Erste Schritte“ · Vorgeschichte: [REVIEW.md](REVIEW.md)
+Stand: 04.11.2026 · v3.2: ein Befehl zum Installieren (`install.sh`), Zurücksetzen auf den frischen Stand
+(`zuruecksetzen`), mit echtem Ubuntu 26.04 geprüft (`tests/system.sh`) · v3.1: Code-Umgebung ohne Vorwissen,
+Vorlage llm, Hilfe „Erste Schritte“ · Vorgeschichte: [REVIEW.md](REVIEW.md)
 
 ## 1. Ziel und Regeln
 
@@ -37,7 +38,7 @@ Schreiben.
 | RAM | 16 GB | zram erweitert effektiv |
 | GPU | RTX 2060, 6 GB, Turing (CC 7.5) | fp16-Tensor-Cores, kein bf16 in Hardware |
 | SSD | NVMe, Dual-Boot mit Windows | |
-| OS | Ubuntu Server 26.04 LTS minimized | Benutzer `tb`, Rechner `tserv` |
+| OS | Ubuntu Server 26.04 LTS minimized | Benutzer `tb`, Rechner `tserv`; Grundwerkzeuge aus Rust (uutils, sudo-rs) |
 
 ## 3. Architektur
 
@@ -71,6 +72,7 @@ Einschalten ─► getty tty1 (Funktion autologin) ─► ~/.profile ─► basi
 ~/.config/JetBrains, ~/.local/share/JetBrains, ~/.java   (nur PyCharm) aus ~/.ki/pycharm/
 ~/.config/git        = ~/.ki/basis/git: Git-Name, Einstellungen, Zugangsdaten – beschreibbar, für alle gleich
 ~/.ssh/config, ~/.ssh/known_hosts                        nur lesbar; SSH-Agent-Socket
+TMPDIR               = ~/.system_cache/tmp – große Temp-Dateien (Paket-Builds) auf der SSD statt im RAM
 ```
 
 Andere Projekte, `~/.ki` und der Rest des Host-Homes sind im Kerker unsichtbar.
@@ -88,17 +90,49 @@ Andere Projekte, `~/.ki` und der Rest des Host-Homes sind im Kerker unsichtbar.
 **Manifest:** Was eine Funktion außerhalb ihres Ordners tun *muss*, geht über `core/lib.sh` und wird
 in `~/.ki/<funktion>/.manifest` notiert: Systemdateien (mit Sicherung eines vorhandenen Originals),
 neu angelegte Ordner, Zeilen mit Marke `# ki:<funktion>` in fremden Dateien, auskommentierte Zeilen,
-ein-/ausgeschaltete Dienste, Programmordner, Laufzeitpfade und **neu installierte apt-Pakete**
-(Vergleich von `apt-mark showmanual` vorher/nachher). `ki setup files <funktion>` zeigt das lesbar.
+ein-/ausgeschaltete Dienste, Programmordner, Laufzeitpfade, **neu installierte apt-Pakete** (Vergleich
+von `apt-mark showmanual` vorher/nachher), **mitinstallierte Abhängigkeiten** und neue Laufzeit-Ordner in
+`/var/lib`. `ki setup files <funktion>` zeigt das lesbar.
 
 **Entfernen** (`ki setup remove <funktion>`) liest das Manifest rückwärts: Originale zurück, eigene
 Dateien und leere Ordner weg, Zeilen raus, Dienste zurück, Pakete auf „automatisch“ gesetzt und per
 `apt-get autoremove --purge` entfernt – aber nur, wenn keine andere installierte Funktion sie braucht.
+Zwei Schutzregeln dabei: Bloße „Vorschläge“ (Suggests) halten nichts am Leben (sonst bliebe über
+`apt → dpkg-dev → build-essential` die halbe Compiler-Kette für immer), und würde apt ein Grundpaket
+mitnehmen (systemd-resolved, sudo, lvm2, der laufende Kernel …), bricht das Aufräumen ab.
 Danach verschwindet `~/.ki/<funktion>/` (mit `--keep-data` bleiben Einstellungen liegen).
 Funktionen, die davon abhängen, werden nach Rückfrage mit entfernt.
 
 Der Test `tests/run.sh` installiert alle Funktionen in einem Schein-System, benutzt sie, entfernt
 alles und vergleicht: Dateien, Rechte, Inhalte, Paketliste und Dienste müssen exakt wie vorher sein.
+`tests/system.sh` macht dasselbe mit einem echten Ubuntu 26.04 (debootstrap) und echtem apt: nach
+`setup remove-all` ist es Paket für Paket und Datei für Datei identisch mit der frischen Installation.
+
+### Installieren und Zurücksetzen
+
+`install.sh` (auch über `curl … | bash`): Passwort einmal (sudo bleibt die ganze Zeit gültig) → git
+holen, falls es fehlt → Setup nach `~/.ki/system` (vorhandenes wird aktualisiert) → mit
+`--zuruecksetzen` erst `zuruecksetzen` → `apt full-upgrade` → Standardauswahl (oder `--auswahl`,
+`--funktionen "…"`) → Kurzdiagnose → Neustart. Auf einem schon eingerichteten System wendet es einfach
+das aktuelle Setup an (wie `ki update`).
+
+`zuruecksetzen` bringt ein benutztes Ubuntu Server (minimized) auf den Stand einer frischen
+Installation – erst als Vorschau, dann nach dem Eintippen von `ZURUECKSETZEN`:
+
+| Schritt | Was passiert |
+|---|---|
+| 1 | `setup remove-all`, falls die KI-Workstation installiert ist (stellt auch Swap-Datei und fstab wieder her) |
+| 2 | Snaps entfernen; Paketquellen, Schlüssel und Pinning außer den offiziellen Ubuntu-Quellen löschen |
+| 3 | Pakete: nur `ubuntu-minimal`, `ubuntu-server-minimal`, Kernel, Bootloader, Firmware, Sprache und (falls genutzt) NetworkManager/WLAN bleiben manuell, alles andere wird restlos entfernt – vorher durchgespielt, Grundpakete sind geschützt; Pakete fremder Architekturen (i386) und Paketreste gehen mit |
+| 4 | Dateien ohne Paket in `/etc/systemd`, `sudoers.d`, `sysctl.d`, `modprobe.d`, `udev`, `profile.d`, `cron*`, `ld.so.conf.d`, `X11` … löschen; verwaiste Dienst-Verweise und Sperren weg; Dienste wie ab Werk; geänderte Konfigurationsdateien von Paketen auf das Original |
+| 5 | `/opt` leeren, Dateien in `/usr/local`, Datenreste ab 20 MB in `/var/lib`, Crontabs |
+| 6 | Home: alles außer `projects`, `shared_data`, `.ssh` und dem Setup; `.profile`/`.bashrc` wie neu; Projekte der ersten Fassung nach `code/` umstellen (`ki umstellen`) |
+
+Sicherheitsnetz: nur am PC selbst (nicht per SSH, nicht aus der Oberfläche), gelöschte Systemdateien
+als `/var/backups/ki-zuruecksetzen-<zeit>.tar.gz`, Protokoll in `/var/log/`. Nie angefasst: Benutzer,
+Passwort, Netzwerk (netplan), Rechnername, Zeitzone, Sprache, Tastatur, `/etc/fstab`, Partitionen,
+Bootloader-Einstellungen (GRUB), SSH-Konfiguration, andere Benutzerkonten. Eigenes behalten:
+`--behalten <paket|pfad>`.
 
 ### Was jede Funktion wo ablegt
 
@@ -106,7 +140,7 @@ alles und vergleicht: Dateien, Rechte, Inhalte, Paketliste und Dienste müssen e
 |---|---|---|---|
 | basis | git, curl, nano, less, bubblewrap, rsync, Python, build-essential … | je 1 Zeile in `~/.profile`, `~/.bashrc`; `/etc/apparmor.d/ki-bwrap` nur falls nötig | `ki.conf`, `vorlagen/`, `logs/`, `git/` (Git-Einstellungen und Zugangsdaten) |
 | netz | – | 1 Zeile in `/etc/gai.conf` | – |
-| schlank | – (snapd wird entfernt) | `/etc/cloud/cloud-init.disabled`, `/etc/apt/preferences.d/ki-no-snapd`; Dienste aus | – |
+| schlank | – | `/etc/cloud/cloud-init.disabled`; Dienste aus (auch snapd – das Paket bleibt) | – |
 | speicher | zram-tools, earlyoom | `/etc/default/{zramswap,earlyoom}`, `/etc/sysctl.d/90-ki-speicher.conf`, `/etc/systemd/journald.conf.d/90-ki.conf`; Swap-Zeile in `/etc/fstab` auskommentiert | `swapdateien` (zum Wiederherstellen) |
 | nvidia | ubuntu-drivers-common, Treiber | `/etc/systemd/system/ki-gpu.service` | – |
 | igpu | – | `/etc/X11/xorg.conf.d/10-ki-igpu.conf` | – |
@@ -114,7 +148,7 @@ alles und vergleicht: Dateien, Rechte, Inhalte, Paketliste und Dienste müssen e
 | uv | – | `/opt/ki/uv/bin/{uv,uvx}` | – |
 | oberflaeche | xserver-xorg, xinit, i3, urxvt, Schriften … | Xorg-Log `~/.local/share/xorg` (wird beim Entfernen gelöscht) | `einstellungen.conf`, `eigene.conf`, `eigene.Xresources`, `xsession.log` |
 | autologin | – | `/etc/systemd/system/getty@tty1.service.d/ki-autologin.conf`, `~/.hushlogin` | – |
-| menue | gum | `/etc/apt/keyrings/ki-charm.gpg`, `/etc/apt/sources.list.d/ki-charm.list`, `/etc/sudoers.d/ki-menue`, `/opt/ki/menue/ki-power` | – |
+| menue | gum | `/etc/apt/keyrings/ki-charm.asc`, `/etc/apt/sources.list.d/ki-charm.list`, `/etc/sudoers.d/ki-menue`, `/opt/ki/menue/ki-power` | – |
 | pycharm | X- und Browser-Bibliotheken | `/opt/ki/pycharm/<version>`, `/opt/ki/pycharm/current`, `/etc/sysctl.d/90-ki-pycharm.conf` (inotify) | `config/`, `data/` (Plugins), `java/`, `fenster-N/` |
 | dateien | mc | `/etc/sudoers.d/ki-dateien`, `/opt/ki/dateien/ki-mount`, `/media/ki` | mc-Einstellungen, Lesezeichen |
 | monitor | htop, nvtop | – | htop/nvtop-Einstellungen |
@@ -133,7 +167,7 @@ werden von `ki` weitergereicht, wenn die Funktion installiert ist (Tab-Vervollst
 
 | Bereich | Befehle |
 |---|---|
-| Projekte | `ki new <p> [--vorlage …] [--torch] [--python 3.12]`, `ki clone <url>`, `ki import <ordner>`, `ki open <p>`, `ki shell <p>`, `ki terminal [p]`, `ki pakete <p> [paket…]`, `ki list`, `ki clean`, `ki mv`, `ki rm` |
+| Projekte | `ki new <p> [--vorlage …] [--torch] [--python 3.12]`, `ki clone <url>`, `ki import <ordner>`, `ki open <p>`, `ki shell <p>`, `ki terminal [p]`, `ki pakete <p> [paket…]`, `ki list`, `ki clean`, `ki mv`, `ki rm`, `ki umstellen <p>\|--alle` |
 | Training | `ki run <p> -- cmd`, `ki jobs`, `ki logs`, `ki stop`, `ki jupyter <p>`, `ki power` |
 | Funktionen | `ki setup`, `ki setup list/install/remove/reinstall/files/update/remove-all` |
 | System | `ki status`, `ki doctor`, `ki update`, `ki git [name …/vergessen]`, `ki menu`, `ki start`, `ki fenster [befehl]`, `ki einstellungen` |
@@ -283,6 +317,8 @@ Was sonst Handarbeit oder Wissen aus der Doku wäre, erledigt das System selbst:
 | gum als GitHub-Binary statt Charm-apt-Repo | verworfen | das Repo ist der dokumentierte Weg und bekommt Updates über „System aktualisieren“ |
 | Automatische Updates | aus (Rückfrage) | kein Hintergrund-Traffic; das Menü erinnert nach 14 Tagen |
 | GRUB anpassen | verworfen | dein Wunsch; Windows über das Firmware-Boot-Menü (F11) |
+| snapd deinstallieren | ersetzt durch Abschalten | `ubuntu-server-minimal` hängt in 26.04 von snapd ab; ein Purge nähme das Metapaket mit, danach hielte apt DNS, sudo, lvm2 … für verwaist |
+| Zurücksetzen per Neuinstallation erzwingen | ergänzt | `zuruecksetzen` erreicht im Systemtest den frischen Stand; eine Neuinstallation bleibt der Weg für Partitionen und Bootloader |
 | `mitigations=off` | nicht automatisiert | kleiner Gewinn bei GPU-Training, große Sicherheitsfolgen |
 
 ## 8. Grenzen
@@ -297,6 +333,10 @@ Was sonst Handarbeit oder Wissen aus der Doku wäre, erledigt das System selbst:
 - **Git-Zugangsdaten** liegen unverschlüsselt (nur für dich lesbar) in `~/.ki/basis/git/credentials` –
   für GitHub einen Token mit kurzer Laufzeit nehmen; löschen: Einstellungen → Git.
 - **Strg+C in `ki shell <p> <befehl>`** erreicht nur das Programm; hängt es wirklich, das Fenster schließen.
+- **Zurücksetzen** prüft gezielt die Orte, an denen Reste landen. Was es nicht kennt, bleibt: Daten in
+  `/srv` oder `/var/www`, kleine Laufzeitreste in `/var/lib` (< 20 MB), Gruppen, andere Benutzer, Änderungen
+  an Partitionen oder Bootloader. Bibliotheken, die ein Grundpaket nur „empfiehlt“ und die eine frühere
+  Einrichtung mitgebracht hat, können ebenfalls bleiben – harmlos und klein.
 
 ## 9. Stand der bekannten Bugs (aus v1)
 
@@ -319,6 +359,13 @@ Was sonst Handarbeit oder Wissen aus der Doku wäre, erledigt das System selbst:
 | N3 | gestoppter Job als „fertig“ oder „fehler (130)“ | behoben – „gestoppt“ in Liste und Leiste |
 | N4 | Job-Befehl mit Leerzeichen nicht neu startbar | behoben – wird als Shell-Zeile mit Anführungszeichen gemerkt |
 | N5 | Menü mit Zeichensalat ohne eingestellte Sprache | behoben – login.sh nimmt dann C.UTF-8 |
+| N6 | schlank entfernte snapd und damit `ubuntu-server-minimal` → späteres Aufräumen hätte Grundpakete gelöscht | behoben – snapd nur abgeschaltet, Aufräumen mit Grundpaket-Schutz |
+| N7 | `remove-all` ließ Compiler, git u. a. liegen (apt hält „Vorschläge“) | behoben – Vorschläge zählen beim Aufräumen nicht, Abhängigkeiten werden mitgebucht; mit echtem 26.04 geprüft |
+| N8 | Menü-Funktion brauchte `gpg`, das auf dem minimierten Server fehlt | behoben – Schlüssel als `.asc` |
+| N9 | Gibt es `~/.bash_profile` (alte Einrichtung), liest bash `~/.profile` nicht → kein Autostart | behoben – basis ergänzt eine Zeile |
+| N10 | Ohne `/dev/nvidia-uvm` findet CUDA im Kerker keine GPU (setuid geht dort nicht) | behoben – ki-gpu.service legt es beim Booten an, `ki doctor` prüft es |
+| N11 | Temp-Dateien im Kerker lagen im RAM (tmpfs) – große Builds konnten den Speicher füllen | behoben – `TMPDIR` im Projekt, Altes wird aufgeräumt |
+| N12 | Projekte der ersten Fassung (ohne `code/`) wurden als leer geöffnet | behoben – Hinweis, `ki umstellen`, Zurücksetzen stellt automatisch um |
 
 ## 10. Wartung
 
@@ -355,6 +402,7 @@ Programmdaten in `~/.config` oder `~/.local/share`.
 
 **Testcheckliste nach Änderungen**
 
+- [ ] Einrichten: `curl … | bash` auf frischem 26.04 (bzw. `… --zuruecksetzen` auf dem benutzten System)
 - [ ] Neustart: Autologin, dunkles Menü, Leiste mit GPU-Werten, Arbeitsflächen „Menü IDE Extra“
 - [ ] Neues Projekt `zz-test` (Vorlage ml), in PyCharm öffnen: Interpreter gesetzt, nur `code`-Inhalt sichtbar
 - [ ] Win+T (Projekt wählen) und Win+D: Terminal und Dateien je eine Bildschirmhälfte, einzeln schließbar
@@ -385,4 +433,5 @@ Programmdaten in `~/.config` oder `~/.local/share`.
 | Kopieren/Einfügen im Terminal | Strg+Shift+C / Strg+Shift+V |
 | Konsole statt Oberfläche | beim Booten Taste drücken; Oberfläche später: `ki start` |
 | Was liegt wo? | `ki setup files <funktion>` |
+| Alles wie frisch (Vorschau) | `sudo ~/.ki/system/zuruecksetzen --vorschau` |
 | Alles prüfen | `ki doctor` |

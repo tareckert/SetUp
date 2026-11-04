@@ -232,7 +232,8 @@ kerker_build() {
              --setenv HOME "$H" --setenv KI_PROJECT "$name" --setenv KI_USE_UV "$KI_USE_UV"
              --setenv XDG_RUNTIME_DIR "$run" --setenv XDG_CACHE_HOME "$c"
              --setenv VIRTUAL_ENV "$venv" --setenv PATH "$path"
-             --setenv PIP_CACHE_DIR "$c/pip" --setenv UV_CACHE_DIR "$c/uv")
+             --setenv PIP_CACHE_DIR "$c/pip" --setenv UV_CACHE_DIR "$c/uv"
+             --setenv TMPDIR "$c/tmp")   # große Temp-Dateien (Paket-Builds, Entpacken) auf die SSD statt in den RAM
 
     prof=$(proj_profile "$name")
     case $prof in
@@ -321,11 +322,32 @@ fi
 EOF
 }
 
+# Altes Layout (erste Fassung): Code lag direkt im Projektordner, ohne code/
+is_old_layout() {
+    local P e; P=$(proj_dir "$1")
+    [ -d "$P/code" ] && return 1
+    for e in "$P"/* "$P"/.[!.]*; do
+        case ${e##*/} in .ki|.system_cache|.bashrc|'*'|'.[!.]*') ;; *) [ -e "$e" ] && return 0 ;; esac
+    done
+    return 1
+}
+is_code_dotfile() {   # Punktdateien, die zum Code gehören (der Rest war das Kerker-Home)
+    case $1 in
+        .git|.gitignore|.gitattributes|.gitmodules|.github|.gitlab-ci.yml|.env|.env.*|.editorconfig|\
+        .pre-commit-config.yaml|.python-version|.flake8|.pylintrc|.ruff.toml|.isort.cfg|.coveragerc|\
+        .vscode|.dockerignore|.prettierrc*|.eslintrc*|.nvmrc|.npmrc|.babelrc) return 0 ;;
+    esac
+    return 1
+}
+
 # Ordner, .bashrc und .venv sicherstellen
 prepare_project() {
     local name=$1 P rc
     P=$(proj_dir "$name")
-    mkdir -p "$P/code" "$P/.system_cache" "$P/.ki/jobs" || return 1
+    is_old_layout "$name" && die "'$name' hat noch das alte Layout (Code direkt im Projektordner). Einmalig umstellen: ki umstellen $name"
+    mkdir -p "$P/code" "$P/.system_cache/tmp" "$P/.ki/jobs" || return 1
+    # Alte Temp-Dateien weg – nur wenn gerade nichts im Projekt läuft
+    project_busy "$name" || find "$P/.system_cache/tmp" -mindepth 1 -mtime +0 -delete 2>/dev/null
     write_bashrc "$P"
     touch "$P/.ki/last-used"
     KERKER_ENV=(--setenv KI_PY "$(cat "$P/.ki/python" 2>/dev/null)")
@@ -494,6 +516,43 @@ cmd_import() {   # ki import <ordner> [name] – vorhandenen Code (z. B. vom USB
         { rm -rf "$P"; die "Kopieren fehlgeschlagen."; }
     grep -qsiE '^(torch|tensorflow|jax|transformers)' "$P/code/requirements.txt" && echo ml > "$P/.ki/profile"
     finish_new "$name" 0 ""
+}
+
+# Projekt im alten Layout in code/ umziehen. Die alte .venv wird gelöscht (sie zeigt auf alte Pfade);
+# die Pakete kommen mit "ki pakete <projekt>" aus requirements.txt zurück.
+cmd_umstellen() {
+    local name e base n=0 P list=()
+    if [ "${1:-}" = --alle ]; then
+        for name in $(projects); do is_old_layout "$name" && list+=("$name"); done
+        [ ${#list[@]} -gt 0 ] || { info "Alle Projekte haben schon das aktuelle Layout."; return 0; }
+    else
+        need_project "${1:-}"; list=("$1")
+    fi
+    for name in "${list[@]}"; do
+        P=$(proj_dir "$name")
+        is_old_layout "$name" || { info "'$name' hat schon das aktuelle Layout."; continue; }
+        project_busy "$name" && { warn "'$name' wird gerade benutzt – übersprungen."; continue; }
+        mkdir -p "$P/code" "$P/.ki/jobs" || die "Kann $P/code nicht anlegen."
+        n=0
+        for e in "$P"/* "$P"/.[!.]*; do
+            [ -e "$e" ] || continue
+            base=${e##*/}
+            case $base in
+                code|shared_data|.ki|.system_cache) continue ;;
+                .venv|venv|__pycache__) rm -rf -- "$e"; continue ;;
+                .idea) mv -- "$e" "$P/.ki/idea-alt"; continue ;;
+                .*) is_code_dotfile "$base" || continue ;;   # Kerker-Home (.bashrc, .cache …) bleibt
+            esac
+            mv -- "$e" "$P/code/" && n=$((n + 1))
+        done
+        [ -f "$P/.ki/profile" ] || {
+            if grep -qsiE '^(torch|tensorflow|jax|transformers)' "$P/code/requirements.txt"; then echo ml
+            elif [ -f "$P/code/package.json" ]; then echo node; else echo py; fi
+        } > "$P/.ki/profile"
+        info "'$name': $n Einträge nach code/ verschoben (Profil $(proj_profile "$name"))."
+        deps_args "$name" >/dev/null && say_hint "Pakete neu installieren: ki pakete $name"
+    done
+    return 0
 }
 
 cmd_open() {
@@ -745,6 +804,7 @@ cmd_list() {
         prof=$(proj_profile "$n"); last=$(proj_last_used "$n"); st=""; sz=""
         grep -qxF -- "$n" <<< "$ides" && st="PyCharm"
         [ -n "$(running_jobs "$n")" ] && st="${st:+$st, }Job"
+        is_old_layout "$n" && st="${st:+$st, }altes Layout: ki umstellen"
         [ $size = 1 ] && sz=$(du -sh "$(proj_dir "$n")" 2>/dev/null | cut -f1)
         if [ $porcelain = 1 ]; then
             printf '%s\t%s\t%s\t%s\t%s\n' "$n" "$prof" "$last" "$st" "$sz"
@@ -910,6 +970,8 @@ cmd_doctor() {
                 hint "Treiber $f ist älter als 580 – PyTorch von PyPI (CUDA 13) findet dann keine GPU" "ki setup reinstall nvidia"
             if [[ $(cut -d, -f3 <<< "$out") == *Enabled* ]]; then ok "Persistence Mode an"
             else hint "Persistence Mode aus" "sudo systemctl start ki-gpu"; fi
+            if [ -e /dev/nvidia-uvm ]; then ok "CUDA-Gerät /dev/nvidia-uvm vorhanden (nötig im Kerker)"
+            else bad "/dev/nvidia-uvm fehlt – CUDA im Kerker findet keine GPU" "sudo systemctl restart ki-gpu  oder neu starten"; fi
             if [[ $(cut -d, -f4 <<< "$out") == *Enabled* ]]; then
                 hint "Bildschirm hängt an der RTX – Xorg belegt VRAM ($(cut -d, -f5 <<< "$out" | tr -d ' ') MiB belegt)" \
                      "Monitor ans Mainboard + ki setup install igpu"
@@ -933,6 +995,9 @@ cmd_doctor() {
         if grep -q '"instance":"ki-menu"' <<< "$(i3-msg -t get_tree 2>/dev/null)"; then ok "Menü-Fenster vorhanden"
         else hint "Menü-Fenster nicht gefunden" "Win+Shift+R"; fi
     fi
+
+    lst=""; for e in $(projects); do is_old_layout "$e" && lst+="$e "; done
+    [ -n "$lst" ] && { sect "Projekte"; hint "Altes Layout (Code ohne code/-Ordner): $lst" "ki umstellen --alle"; }
 
     sect "Git"
     if v=$(git config --global user.name 2>/dev/null) && [ -n "$v" ]; then ok "Commits als $v <$(git config --global user.email 2>/dev/null)>"
@@ -1011,7 +1076,7 @@ feature_cmd() {   # gibt den Pfad eines Funktions-Befehls aus, wenn die Funktion
 }
 cmd__commands() {
     local f
-    echo "new clone import open shell terminal pakete run jobs logs stop jupyter list clean rm mv git status doctor power setup update help"
+    echo "new clone import open shell terminal pakete run jobs logs stop jupyter list clean rm mv umstellen git status doctor power setup update help"
     for f in "$REPO"/features/*/bin/ki-*; do
         has "$(basename "$(dirname "$(dirname "$f")")")" && basename "$f" | sed 's/^ki-//'
     done
@@ -1030,6 +1095,7 @@ ${C_B}Projekte${C_0}
   ki terminal [name]          dasselbe im eigenen Fenster neben dem aktuellen (Win+T)
   ki pakete <name> [paket…]   Pakete installieren (ohne Namen: requirements.txt)
   ki list [--size]   ki clean <name> [ordner…] | --all   ki mv <alt> <neu>   ki rm <name>
+  ki umstellen <name> | --alle   Projekt aus der ersten Fassung (Code ohne code/-Ordner) umziehen
   Eigene Vorlagen: Ordner nach ~/.ki/basis/vorlagen/<name>/ legen (optional Dateien "profil": ml|py|node
                    und "beschreibung": eine Zeile fürs Menü)
 
@@ -1098,6 +1164,7 @@ case $cmd in
     clean)           cmd_clean "$@" ;;
     rm)              cmd_rm "$@" ;;
     mv|rename)       cmd_mv "$@" ;;
+    umstellen)       cmd_umstellen "$@" ;;
     status)          cmd_status "$@" ;;
     doctor)          cmd_doctor "$@" ;;
     power)           cmd_power "$@" ;;
