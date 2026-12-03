@@ -1,6 +1,6 @@
 # @NAME@
 
-Sprachmodell lokal auf der KI-Workstation (RTX 2060, 6 GB VRAM).
+Sprachmodell lokal auf der KI-Workstation – mit NVIDIA-GPU flott, ohne GPU (z. B. Laptop) langsam auf der CPU.
 
 | Datei | Zweck |
 |---|---|
@@ -11,7 +11,7 @@ Starten: in PyCharm `chat.py` öffnen und mit dem grünen ▶ starten (Eingabe u
 oder im Projekt-Terminal `python chat.py`. Der erste Start lädt das Modell (ca. 1 GB) in den
 Projekt-Cache, danach geht es ohne Internet. Strg+C bricht eine Antwort ab, `exit` beendet.
 
-Modelle, die in 6 GB passen (fp16):
+Modelle, die in 6 GB VRAM passen (fp16, z. B. RTX 2060; mit weniger VRAM die kleineren):
 
 | Modell | VRAM | |
 |---|---|---|

@@ -1,6 +1,6 @@
 # @NAME@
 
-KI/ML-Projekt auf der KI-Workstation (RTX 2060, 6 GB VRAM, Turing).
+KI/ML-Projekt auf der KI-Workstation – die Hardware dieses Rechners steht in `CLAUDE.md`.
 
 | Datei | Zweck |
 |---|---|
@@ -22,5 +22,5 @@ Weitere Pakete: `ki pakete @NAME@ <paket>` oder im Projekt-Terminal `uv pip inst
 und in `requirements.txt` eintragen, damit das Projekt reproduzierbar bleibt.
 Notebooks (`.ipynb`) öffnet PyCharm direkt; beim ersten Mal bietet es an, Jupyter zu installieren.
 
-Turing-Hinweise: fp16 statt bf16 (bf16 hat erst Ampere in Hardware), Batchgröße an 6 GB
-anpassen, für große Modelle Gradient Accumulation und QLoRA (4 Bit) nutzen.
+Turing-Hinweise (RTX 20xx, GTX 16xx): fp16 statt bf16 (bf16 hat erst Ampere in Hardware), Batchgröße
+an den VRAM anpassen (RTX 2060: 6 GB), für große Modelle Gradient Accumulation und QLoRA (4 Bit) nutzen.

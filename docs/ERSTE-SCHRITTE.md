@@ -73,6 +73,16 @@ Git). Beim ersten Push fragt Git nach Benutzername und Passwort – bei GitHub i
 **Token** (github.com → Settings → Developer settings → Personal access tokens). Git merkt sich
 die Zugangsdaten für alle Projekte.
 
+Änderungen ansehen und committen geht ohne Befehle – Menü → *Projekte verwalten* → Projekt:
+
+- **Git: Änderungen, Commits, Verlauf (lazygit)** – im Terminal, nur Tastatur: Pfeile wählen,
+  **Leertaste** merkt eine Datei für den Commit vor, **c** committet, **P** lädt hoch, **?** zeigt alle
+  Tasten, **q** beendet.
+- **Git-Fenster (git gui)** und **Git-Verlauf (gitk)** – dasselbe mit der Maus, falls bei der
+  Einrichtung „App“ gewählt wurde.
+
+Welche Variante da ist, entscheidest du bei der Einrichtung; ändern: Einstellungen → *Funktionen verwalten*.
+
 ## 7. Mehrere Dinge gleichzeitig
 
 Jedes Terminal, jeder Dateimanager und jedes Log öffnet sich als eigenes Fenster neben dem
@@ -97,6 +107,17 @@ Menü → **Claude** (Funktion `claude`):
 
 Claude läuft nur, solange sein Fenster offen ist; die Leiste zeigt es an. Vor einem langen Training
 das Fenster schließen – dann läuft nichts nebenbei.
+
+**Claude als App:** Wurde bei der Einrichtung „App“ gewählt, öffnet **Win+C** die Claude-App (Chat und
+Claude Code in einem Fenster). Beim ersten Mal in der App *Anmelden* – claude.ai öffnet sich im Browser,
+dort anmelden und *Claude öffnen* bestätigen. Die App arbeitet ohne Kerker (sie darf alles, was du
+darfst); für Arbeit in einem einzelnen Projekt ist Claude im Terminal die sicherere Wahl.
+
+## 9. Auf dem Laptop
+
+Akku, Deckel, Helligkeit und WLAN: **Win+N** verbindet mit einem WLAN, Einstellungen → *Laptop*
+stellt ein, ob er bei zugeklapptem Deckel am Netzteil weiterläuft (für Trainings) und ob der Akku nur
+bis 80 % lädt. Wie du einen Laptop mit diesem System einrichtest: Menü → *Hilfe* → *Laptop*.
 
 ## Wenn etwas hakt
 

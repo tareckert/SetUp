@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# ki claude-app – die Claude-App (Claude Desktop, Beta) starten, nach vorn holen oder beenden
+#
+#   ki claude-app             starten – läuft sie schon, wird ihr Fenster gezeigt (Win+C)
+#   ki claude-app beenden     schließen, samt aller Hilfsprozesse
+#   ki claude-app update      neue Version holen (apt) – kommt sonst auch mit "Ubuntu aktualisieren"
+#   ki claude-app status
+#
+# Anmelden beim ersten Start: in der App auf Anmelden – claude.ai öffnet sich im Browser (GNOME Web), dort
+# anmelden und "Claude öffnen" bestätigen. Danach bleibt die Anmeldung gespeichert.
+#
+# Die App bekommt ein eigenes Home (~/.ki/claude-app/home): Anmeldung, Einstellungen, Caches und ihr
+# Schlüsselbund bleiben dort und verschwinden mit der Funktion. ~/projects und ~/shared_data sind darin
+# verlinkt, Git nutzt deine Einstellungen (ki git). Sie läuft OHNE Kerker – Claude Code in der App darf,
+# was dein Benutzer darf. Nach dem Schließen läuft nichts weiter: keine Dienste, keine Updates nebenbei.
+set -uo pipefail
+SELF=$(readlink -f "${BASH_SOURCE[0]}")
+SUDO=${SUDO-sudo}
+APP_DIR="$HOME/.ki/claude-app"
+APP_HOME="$APP_DIR/home"
+KI_RUN="${XDG_RUNTIME_DIR:-/tmp/ki-$(id -u)}/ki"
+PROGRAMM=${KI_CLAUDE_APP_BIN:-claude-desktop}
+FENSTER='[class="(?i)^claude"]'
+ARBEITSFLAECHE="3:Extra"
+die()  { printf '✘ %s\n' "$*" >&2; exit 1; }
+info() { printf '› %s\n' "$*"; }
+
+laeuft() {   # gibt die PID des Starters aus, wenn die App läuft
+    local f p m pid
+    for f in "$KI_RUN"/claude-*; do
+        [ -f "$f" ] || continue
+        read -r p m < "$f" || continue
+        [ "$m" = app ] || continue
+        pid=${f##*-}
+        if kill -0 "$pid" 2>/dev/null; then echo "$pid"; return 0; fi
+        rm -f "$f"
+    done
+    return 1
+}
+
+reste() {   # PIDs aller eigenen Prozesse mit dem Home der App (Electron-Helfer, Schlüsselbund, D-Bus)
+    local p
+    for p in /proc/[0-9]*; do
+        if [ ! -O "$p" ] || [ "${p#/proc/}" = $$ ]; then continue; fi
+        # 2>/dev/null vor <: ein Prozess kann gerade enden – dann soll bash nichts melden
+        tr '\0' '\n' 2>/dev/null < "$p/environ" | grep -qxF "HOME=$APP_HOME" && printf '%s\n' "${p#/proc/}"
+    done
+}
+
+aufraeumen() {   # Hilfsprozesse beenden – erst freundlich, nach 5 s hart
+    local pids i
+    pids=$(reste); [ -n "$pids" ] || return 0
+    # shellcheck disable=SC2086  # PIDs wortweise
+    kill $pids 2>/dev/null
+    for i in 1 2 3 4 5; do
+        sleep 1
+        pids=$(reste); [ -n "$pids" ] || return 0
+    done
+    # shellcheck disable=SC2086
+    kill -9 $pids 2>/dev/null
+    return 0
+}
+
+vorbereiten() {
+    local d programm liste="$APP_HOME/.config/mimeapps.list" eintrag="x-scheme-handler/claude=ki-claude-link.desktop"
+    mkdir -p "$APP_HOME/.config" "$APP_HOME/.cache" "$APP_HOME/.local/share/applications" "$APP_HOME/.local/state" || exit 1
+    chmod 700 "$APP_DIR" "$APP_HOME"
+    for d in projects shared_data .ssh; do
+        [ -e "$HOME/$d" ] && [ ! -e "$APP_HOME/$d" ] && [ ! -L "$APP_HOME/$d" ] && ln -s "$HOME/$d" "$APP_HOME/$d"
+    done
+    # Rückweg der Anmeldung: der Browser gibt claude://-Links an das System weiter – sie sollen sicher bei
+    # dieser App landen, egal was das Paket oder die App selbst eintragen (bei jedem Start neu gesetzt)
+    programm=$(command -v "$PROGRAMM")
+    printf '[Desktop Entry]\nType=Application\nName=Claude (Anmeldung)\nExec=%s %%u\nMimeType=x-scheme-handler/claude;\nNoDisplay=true\n' \
+        "$programm" > "$APP_HOME/.local/share/applications/ki-claude-link.desktop"
+    [ -f "$liste" ] || printf '[Default Applications]\n' > "$liste"
+    awk -v z="$eintrag" '
+        function nachtragen() { if (in_def && !fertig) { print z; fertig = 1 } }
+        function leerzeilen() { while (leer > 0) { print ""; leer-- } }
+        /^\[/ { nachtragen(); leerzeilen(); in_def = ($0 == "[Default Applications]"); print; next }
+        in_def && index($0, "x-scheme-handler/claude=") == 1 { next }
+        in_def && /^[ \t]*$/ { leer++; next }
+        { leerzeilen(); print }
+        END { nachtragen(); leerzeilen(); if (!fertig) { print ""; print "[Default Applications]"; print z } }' "$liste" > "$liste.neu" &&
+        mv "$liste.neu" "$liste"
+    return 0
+}
+
+zeigen() {
+    command -v i3-msg >/dev/null 2>&1 || return 0
+    i3-msg -q "$FENSTER focus" >/dev/null 2>&1 || i3-msg -q "workspace \"$ARBEITSFLAECHE\"" >/dev/null 2>&1
+    return 0
+}
+
+starten() {
+    command -v "$PROGRAMM" >/dev/null 2>&1 || die "Die Claude-App fehlt – installieren: ki setup install claude-app"
+    [ -n "${DISPLAY:-}" ] || die "Die Claude-App braucht die Oberfläche – im Menü starten oder dort Win+C."
+    # Electron verweigert root – nur im Schein-System der Tests (KI_ROOT) geht es ohne echte App
+    if [ "$(id -u)" = 0 ] && [ -z "${KI_ROOT:-}" ] && [ "${KI_ALS_ROOT:-0}" != 1 ]; then
+        die "Nicht als root – die App startet nur als normaler Benutzer."
+    fi
+    if laeuft >/dev/null; then zeigen; return 0; fi
+    vorbereiten
+    mkdir -p "$KI_RUN"
+    # eigene Sitzung: läuft weiter, wenn Menü oder Terminal schließen
+    setsid -f "$SELF" _lauf "$@" </dev/null >/dev/null 2>&1
+    command -v i3-msg >/dev/null 2>&1 && i3-msg -q "workspace \"$ARBEITSFLAECHE\"" >/dev/null 2>&1
+    info "Claude-App startet … (Win+C holt sie später nach vorn, schließen wie jedes Fenster)"
+}
+
+lauf() {   # läuft im Hintergrund, solange die App offen ist – danach bleibt nichts zurück
+    local lauf="$KI_RUN/claude-$$" rc
+    printf '%s %s\n' "-" app > "$lauf"
+    trap 'rm -f "$lauf"' EXIT
+    trap 'aufraeumen; exit 0' TERM INT
+    # Eigener D-Bus und Schlüsselbund (leeres Passwort, sonst fragt er bei jedem Start), Anmeldung bleibt
+    # in ~/.ki/claude-app/home. --password-store: ohne Desktop findet Electron den Schlüsselbund sonst nicht.
+    env HOME="$APP_HOME" XDG_CONFIG_HOME="$APP_HOME/.config" XDG_CACHE_HOME="$APP_HOME/.cache" \
+        XDG_DATA_HOME="$APP_HOME/.local/share" XDG_STATE_HOME="$APP_HOME/.local/state" \
+        GIT_CONFIG_GLOBAL="$HOME/.ki/basis/git/config" \
+        dbus-run-session -- sh -c 'printf "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1
+                                    exec "$0" --password-store=gnome-libsecret "$@"' "$PROGRAMM" "$@" \
+        > "$APP_DIR/letzter-start.log" 2>&1 &
+    wait $!
+    rc=$?
+    aufraeumen
+    return $rc
+}
+
+beenden() {
+    local pid i
+    if pid=$(laeuft); then
+        kill "$pid" 2>/dev/null
+        for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+        [ "$i" -lt 10 ] || kill -9 "$pid" 2>/dev/null
+    fi
+    aufraeumen
+    info "Claude-App beendet."
+}
+
+update() {
+    command -v "$PROGRAMM" >/dev/null 2>&1 || die "Die Claude-App ist nicht installiert (ki setup install claude-app)."
+    info "Suche eine neue Version (nur die Paketquelle der Claude-App) …"
+    local liste=/etc/apt/sources.list.d/ki-claude-desktop.sources
+    [ -f "$liste" ] || liste=/etc/apt/sources.list.d/claude-desktop.list
+    $SUDO apt-get update -qq -o Dir::Etc::sourcelist="$liste" -o Dir::Etc::sourceparts=- \
+        -o APT::Get::List-Cleanup=0 || die "Paketquelle nicht erreichbar – Internet?"
+    $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --only-upgrade --no-install-recommends \
+        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold claude-desktop || die "Update fehlgeschlagen"
+    laeuft >/dev/null && info "Die App läuft noch – die neue Version gilt nach dem nächsten Start."
+    info "Claude Desktop $(dpkg-query -W -f='${Version}' claude-desktop 2>/dev/null)"
+}
+
+status() {
+    local v
+    v=$(dpkg-query -W -f='${Version}' claude-desktop 2>/dev/null)
+    if [ -n "$v" ]; then info "Claude Desktop $v (Beta)"; else info "Claude Desktop nicht installiert (ki setup install claude-app)"; fi
+    if laeuft >/dev/null; then info "läuft gerade"; else info "läuft nicht – starten: Win+C oder ki claude-app"; fi
+    if compgen -G "$APP_HOME/.local/share/keyrings/*.keyring" >/dev/null; then info "Anmeldung gespeichert (Schlüsselbund in ~/.ki/claude-app)"; fi
+    printf '  Daten: %s (%s)\n' "$APP_DIR" "$(du -sh "$APP_DIR" 2>/dev/null | cut -f1)"
+}
+
+case ${1:-} in
+    ""|start|starten) [ $# -gt 0 ] && shift; starten "$@" ;;
+    beenden|stop)     beenden ;;
+    update)           update ;;
+    status)           status ;;
+    _lauf)            shift; lauf "$@" ;;
+    -h|--help|hilfe)  sed -n '2,15p' "$SELF" | sed 's/^# \{0,1\}//' ;;
+    *)                die "Unbekannt: $1 – ki claude-app hilfe" ;;
+esac

@@ -81,6 +81,16 @@ ui_input() {   # ui_input <überschrift> <platzhalter> [vorgabe] → Eingabe
     read -r -e -p "$INDENT$1: " -i "${3:-}" v </dev/tty || return 1
     printf '%s\n' "$v"
 }
+ui_password() {   # ui_password <überschrift> → Eingabe, verdeckt (z. B. WLAN-Passwort)
+    local v
+    if [ $HAVE_GUM = 1 ]; then
+        gum input --password --header "$INDENT$1" --prompt "$INDENT› " --char-limit 64
+        return
+    fi
+    read -r -s -p "$INDENT$1: " v </dev/tty || return 1
+    printf '\n' >&2
+    printf '%s\n' "$v"
+}
 ui_confirm() {   # ui_confirm <frage> [no] [sekunden] → 0 = ja; bei Zeitablauf nein
     local a args=(--affirmative "Ja" --negative "Nein")
     [ "${2:-}" = no ] && args+=(--default=false)

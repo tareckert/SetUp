@@ -1,6 +1,8 @@
 # KI-Workstation – Systemdokumentation v3
 
-Stand: 10.11.2026 · v3.3: Claude Code auf dem PC (im Projekt-Kerker, Fernsteuerung, Anmelden per Handy),
+Stand: 03.12.2026 · v3.4: Laptop und zweiter Rechner (Installer-Datei `ki-setup.sh` für USB-Stick und
+Heimnetz, Hardware-Erkennung, Funktion `laptop`), Claude und Git wahlweise im Terminal oder als App
+(`claude-app`, `git-tui`, `git-app`) – Anleitung: [LAPTOP.md](LAPTOP.md) · v3.3: Claude Code auf dem PC (im Projekt-Kerker, Fernsteuerung, Anmelden per Handy),
 Setup ohne GitHub (Projekt ki-setup als Quelle, Sicherung als Bundle), Tests im Projektordner und auf echter
 Hardware · v3.2: ein Befehl zum Installieren (`install.sh`), Zurücksetzen auf den frischen Stand
 (`zuruecksetzen`), mit echtem Ubuntu 26.04 geprüft (`tests/system.sh`) · v3.1: Code-Umgebung ohne Vorwissen,
@@ -41,6 +43,12 @@ Schreiben.
 | GPU | RTX 2060, 6 GB, Turing (CC 7.5) | fp16-Tensor-Cores, kein bf16 in Hardware |
 | SSD | NVMe, Dual-Boot mit Windows | |
 | OS | Ubuntu Server 26.04 LTS minimized | Benutzer `tb`, Rechner `tserv`; Grundwerkzeuge aus Rust (uutils, sudo-rs) |
+
+Dasselbe Setup läuft auf einem **Laptop** oder einem anderen PC. `core/hardware.sh` erkennt Laptop (Akku
+oder Gehäusetyp), NVIDIA-Grafik (lspci), WLAN-Adapter, CPU und RAM; danach richten sich die Vorauswahl
+(`ki setup vorauswahl`), einige Funktionen (`nvidia` ohne Persistence Mode auf Laptops, `igpu` nur am PC),
+die Diagnose und die Hardware-Zeile in der `CLAUDE.md` neuer Projekte. Für Tests und Sonderfälle lässt
+sich jede Erkennung vorgeben: `KI_HW_LAPTOP=0|1`, `KI_HW_NVIDIA="Name"` (leer = keine), `KI_HW_WLAN`.
 
 ## 3. Architektur
 
@@ -115,11 +123,23 @@ alles und vergleicht: Dateien, Rechte, Inhalte, Paketliste und Dienste müssen e
 
 ### Installieren und Zurücksetzen
 
-`install.sh` (auch über `curl … | bash`): Passwort einmal (sudo bleibt die ganze Zeit gültig) → git
-holen, falls es fehlt → Setup nach `~/.ki/system` (vorhandenes wird aktualisiert) → mit
-`--zuruecksetzen` erst `zuruecksetzen` → `apt full-upgrade` → Standardauswahl (oder `--auswahl`,
-`--funktionen "…"`) → Kurzdiagnose → Neustart. Auf einem schon eingerichteten System wendet es einfach
-das aktuelle Setup an (wie `ki update`).
+`install.sh` (auch über `curl … | bash`): Passwort einmal (sudo bleibt die ganze Zeit gültig) → Setup
+nach `~/.ki/system` (vorhandenes wird aktualisiert; aus einem Ordner oder der Installer-Datei ohne git
+kopiert, sonst git holen, falls es fehlt) → mit `--zuruecksetzen` erst `zuruecksetzen` → **alle Fragen
+vorab**: Claude und Git (Terminal, App, beides, keins), Ubuntu aktualisieren, Vorauswahl für diese
+Hardware → **Netz sicherstellen** (ohne Netz: WLAN einrichten, falls Adapter und wpasupplicant da sind;
+sonst Kabel oder Handy per USB – jedes Kabel bekommt per Notfall-Datei in `/run` eine Adresse) →
+`apt full-upgrade` → Funktionen → Kurzdiagnose → Neustart. Auf einem schon eingerichteten System wendet
+es das aktuelle Setup an (wie `ki update`) und bietet neue Funktionen der Vorauswahl an.
+`--vorschau` zeigt nur, was erkannt und installiert würde.
+
+**Installer-Datei** (`ki setup installer [ordner]`, Standard: der eingebundene USB-Stick): ein Bash-Kopf
+(`core/installer-kopf.sh`) plus das Repo mit Verlauf als tar.gz in Base64, darüber eine SHA-256-Prüfsumme.
+`bash ki-setup.sh [Optionen]` prüft die Summe, packt nach `/tmp/ki-setup.*` aus und startet `install.sh`
+daraus; der Zwischenordner wird danach gelöscht. Weil bash ein Skript aus einer Pipe Byte für Byte liest,
+geht dieselbe Datei auch als `curl … | bash` – so liefert sie `ki setup teilen` im Heimnetz aus
+(`core/teilen.py`: nur `/<code>` mit 12 Zeichen Zufallscode, sonst 404; endet mit Strg+C oder nach
+30 Minuten). `bash ki-setup.sh --entpacken <ordner>` packt nur aus.
 
 `zuruecksetzen` bringt ein benutztes Ubuntu Server (minimized) auf den Stand einer frischen
 Installation – erst als Vorschau, dann nach dem Eintippen von `ZURUECKSETZEN`:
@@ -160,6 +180,10 @@ Bootloader-Einstellungen (GRUB), SSH-Konfiguration, andere Benutzerkonten. Eigen
 | monitor | htop, nvtop | – | htop/nvtop-Einstellungen |
 | node | nodejs, npm | – | – |
 | fernzugriff | openssh-server | – | – |
+| laptop | alsa-utils; mit WLAN-Adapter wpasupplicant, iw, wireless-regdb; tlp (Rückfrage) | `/etc/systemd/logind.conf.d/ki-laptop.conf`, `/etc/netplan/60-ki-laptop.yaml` (600), `/etc/X11/xorg.conf.d/40-ki-touchpad.conf`, `/etc/tlp.d/90-ki-laptop.conf`, `/etc/sudoers.d/ki-laptop`, `/opt/ki/laptop/{ki-laptop-root,ki-netz}` | `i3.conf` (Tasten) |
+| claude-app | claude-desktop (Paketquelle von Anthropic, Schlüssel geprüft), gnome-keyring, xdg-utils; epiphany-browser, falls kein Browser da ist | `/etc/apt/keyrings/ki-claude-desktop.asc`, `/etc/apt/sources.list.d/ki-claude-desktop.sources`, `/etc/default/claude-desktop` | `home/` (Home der App: Anmeldung, Schlüsselbund, Browser-Daten), `i3.conf`, `letzter-start.log` |
+| git-tui | lazygit | – | `lazygit/config.yml` (und Zustand) |
+| git-app | git-gui, gitk | – | – (gitk merkt sich Fenstergrößen in `~/.ki/basis/git/gitk`) |
 
 Helfer, die per sudo ohne Passwort laufen (`ki-power`, `ki-mount`), liegen bewusst in `/opt/ki`
 und gehören root: Läge so ein Skript im Home, könnte jedes Programm es umschreiben und damit Root werden.
@@ -175,8 +199,12 @@ werden von `ki` weitergereicht, wenn die Funktion installiert ist (Tab-Vervollst
 |---|---|
 | Projekte | `ki new <p> [--vorlage …] [--torch] [--python 3.12]`, `ki clone <url>`, `ki import <ordner>`, `ki open <p>`, `ki shell <p>`, `ki terminal [p]`, `ki pakete <p> [paket…]`, `ki list`, `ki clean`, `ki mv`, `ki rm`, `ki umstellen <p>\|--alle` |
 | Training | `ki run <p> -- cmd`, `ki jobs`, `ki logs`, `ki stop`, `ki jupyter <p>`, `ki power` |
-| Funktionen | `ki setup`, `ki setup list/install/remove/reinstall/files/update/remove-all` |
+| Funktionen | `ki setup`, `ki setup list/install/remove/reinstall/files/update/remove-all/vorauswahl` |
+| Setup weitergeben | `ki setup installer [ordner]`, `ki setup teilen [port]`, `ki setup sichern [ordner]`, `ki update [datei\|ordner\|bundle\|adresse]` |
 | System | `ki status`, `ki doctor`, `ki update`, `ki git [name …/vergessen]`, `ki menu`, `ki start`, `ki fenster [befehl]`, `ki einstellungen` |
+| Git | `ki git tui [p]` (lazygit), `ki git app [p]` (git gui), `ki git verlauf [p]` (gitk) |
+| Claude | `ki claude …` (Terminal, siehe 5.8), `ki claude-app [beenden\|update\|status]` |
+| Laptop | `ki laptop [helligkeit\|laut\|mikro\|deckel\|akku\|standby]`, `ki wlan [suchen\|verbinden\|netze\|vergessen]` |
 | Werkzeuge | `ki dateien`, `ki usb`, `ki top`, `ki pycharm update/versionen/aufraeumen/speicher` |
 
 ### 5.2 Menü
@@ -189,14 +217,18 @@ Neues Projekt                     Vorlage · Git-Repo klonen · vorhandenen Ordn
 Terminal im Projekt
 Training & Jobs                   Job starten (Befehl vorgeschlagen) · Jobs ansehen/stoppen/neu starten ·
                                   GPU-Monitor · CPU-Modus · JupyterLab (nur mit fernzugriff)
-Projekte verwalten                Größe · PyCharm · Terminal · Dateimanager · Pakete installieren ·
-                                  Logs · Cache je Ordner · Umbenennen · Löschen
-Dateien & USB                     Dateimanager · USB einbinden/auswerfen
+Projekte verwalten                Größe · PyCharm · Terminal · Dateimanager · Claude · Git (lazygit,
+                                  git gui, gitk) · Tests · Pakete installieren · Logs · Cache je Ordner ·
+                                  Umbenennen · Löschen
+Dateien & USB                     Dateimanager · USB einbinden/auswerfen · Setup sichern ·
+                                  Setup für einen anderen Rechner (Installer-Datei, Heimnetz)
+Claude                            Anmelden · Claude in einem Projekt · Fernsteuerung · Claude-App
+                                  öffnen/aktualisieren/beenden
 Einstellungen                     siehe 5.4
-System                            Status · Diagnose · apt-Update · Setup-Update · PyCharm-Update ·
-                                  Host-Terminal · Neustart
+System                            Status · Diagnose · apt-Update · Setup-Update (auch aus Datei oder
+                                  Heimnetz) · PyCharm-Update · Host-Terminal · Neustart
 Hilfe & Erste Schritte            Erste Schritte · Tasten und Befehle · alle Handbücher (offline, formatiert)
-Ausschalten
+Ausschalten                       auf Laptops: Bereitschaft oder Ausschalten
 ```
 
 Die Zeile unter dem Menükopf nennt die wichtigsten Tasten; gums englische Tastenhilfe ist aus.
@@ -220,7 +252,7 @@ direkt nach jeder Änderung (`ki anzeige anwenden`) – nie im Hintergrund.
 | Einstellung | Wirkung |
 |---|---|
 | Bildschirm | Auflösung oder Anordnung eines zweiten Monitors (rechts, links, darüber, gespiegelt, aus). Wird ausprobiert und ohne Bestätigung nach 15 s zurückgenommen. |
-| Skalierung | 100–200 % (Xft.dpi) für Terminal, Menü und PyCharm |
+| Skalierung | automatisch nach Bildschirmgröße (Pixel pro Zoll, 14"-Laptop mit Full HD → 125 %) oder fest 100–200 % (Xft.dpi) für Terminal, Menü und PyCharm |
 | Schriftgröße | Terminal-Schrift (das Menü-Fenster ändert sich sofort) |
 | Bildschirm aus nach | 5–60 Minuten oder nie |
 | Tastatur | Layout (de, ch, at, us) und Tastenwiederholung |
@@ -229,6 +261,8 @@ direkt nach jeder Änderung (`ki anzeige anwenden`) – nie im Hintergrund.
 | Zeitzone | `timedatectl` |
 | PyCharm-Speicher | Heap 1–4 GB (`ki pycharm speicher`) |
 | CPU-Modus | ausgewogen / Leistung |
+| WLAN (Funktion laptop) | Netze suchen, verbinden, gespeicherte vergessen (auch Win+N) |
+| Laptop (Funktion laptop) | Deckel zu am Netzteil: weiterlaufen oder Bereitschaft; Akku schonen (bis 80 %); Helligkeit |
 | Funktionen verwalten | Häkchenliste: an = installieren, aus = restlos entfernen |
 
 ### 5.5 Fenster nebeneinander, zweiter Monitor
@@ -308,6 +342,11 @@ gehören die Dateien dir) und wirft sie sicher aus. Kein udisks-Dienst – der k
 - `tests/hardware.sh` prüft die echte Hardware – GPU, CUDA über `libcuda` (ohne PyTorch), `/dev/nvidia-uvm`,
   `/dev/shm`, TMPDIR, zram, earlyoom – auf dem Host oder im Kerker.
 
+- **Für einen zweiten Rechner** (Laptop): `ki setup installer [ordner]` schreibt `ki-setup.sh` – eine
+  Datei mit allem, ohne git ausführbar. `ki setup teilen` bietet sie im Heimnetz an. Dort kommen
+  Neuerungen mit `ki update <datei|adresse>`: geprüft, ausgepackt (nie ausgeführt), Commits gezeigt, dann
+  per Fast-Forward übernommen. Ablauf und Anleitung: [LAPTOP.md](LAPTOP.md).
+
 ### 5.10 Programmieren ohne Vorwissen
 
 Was sonst Handarbeit oder Wissen aus der Doku wäre, erledigt das System selbst:
@@ -324,6 +363,43 @@ Was sonst Handarbeit oder Wissen aus der Doku wäre, erledigt das System selbst:
 | Kopieren/Einfügen im Terminal, Paketbefehl | steht beim Öffnen des Projekt-Terminals da |
 | Locale/UTF-8 | ohne eingestellte Sprache gilt C.UTF-8 – Menü und Umlaute bleiben lesbar |
 
+### 5.11 Claude-App (Funktion `claude-app`)
+
+Claude Desktop (Beta für Linux) aus der Paketquelle von Anthropic. Der Schlüssel wird vor dem Eintragen
+geprüft (Fingerabdruck laut Anthropic; ohne gpg, `core/pgp-fingerabdruck`); das Paket darf seine Quelle
+nicht selbst eintragen (`/etc/default/claude-desktop`), damit beim Entfernen nichts bleibt.
+`ki claude-app` (Win+C) startet die App in einer eigenen Sitzung:
+
+- **Eigenes Home** `~/.ki/claude-app/home` mit eigenen XDG-Ordnern; `~/projects`, `~/shared_data` und
+  `~/.ssh` sind verlinkt, Git nutzt `~/.ki/basis/git/config`.
+- **Eigener D-Bus und Schlüsselbund** (`dbus-run-session`, gnome-keyring mit leerem Kennwort, Electron mit
+  `--password-store=gnome-libsecret`) – die Anmeldung bleibt gespeichert, ohne Desktop und ohne Dienst.
+- **Anmelden:** die App öffnet claude.ai im Browser (GNOME Web, nur falls noch keiner da ist; Firefox gibt
+  es unter 26.04 nur als Snap). Der Rückweg ist ein `claude://`-Link; `ki claude-app` setzt dafür bei
+  jedem Start einen eigenen Empfänger im Home der App (`ki-claude-link.desktop`, `mimeapps.list`).
+- **Nichts bleibt:** Schließt die App, beendet der Starter alle Prozesse mit dem Home der App (auch
+  Browser und Schlüsselbund). Eine Instanz: ein zweites Win+C holt das Fenster nach vorn.
+- **Kein Kerker:** Claude Code in der App darf, was dein Benutzer darf. Dafür bleibt Claude im Terminal
+  (Funktion `claude`) die Wahl. Computer Use und Diktat gibt es unter Linux nicht; Cowork bräuchte eine
+  VM (KVM) und ist nicht eingerichtet. Updates nur über apt (`ki claude-app update`).
+
+### 5.12 Git im Terminal und als App (`git-tui`, `git-app`)
+
+`ki git tui <p>` startet lazygit im Kerker des Projekts – Einstellungen für alle Projekte aus
+`~/.ki/git-tui/lazygit` (Update-Prüfung und Abrufen im Hintergrund aus), Zustand nicht im Projekt.
+`ki git app <p>` (git gui) und `ki git verlauf <p>` (gitk) öffnen Fenster, ebenfalls im Kerker.
+Ohne Oberfläche läuft lazygit im Terminal, aus dem Menü in einem eigenen Fenster.
+
+### 5.13 Laptop (Funktion `laptop`)
+
+Kein Dienst im Hintergrund – alles über logind, netplan und kleine Befehle: Deckel zu am Netzteil =
+weiterlaufen (Training), im Akkubetrieb Bereitschaft; Ein-/Aus-Taste = Bereitschaft. Netzwerk: Booten
+ohne Kabel ohne Wartezeit, jedes Kabel (auch USB, Handy) bekommt eine Adresse, WLAN-Netze verwaltet
+`ki wlan` in `/etc/netplan/60-ki-laptop.yaml` (nur root lesbar, über den Root-Helfer `ki-netz`). Tasten
+für Helligkeit (logind, ohne root), Lautstärke und Mikrofon (amixer), Touchpad mit Tippen = Klicken, TLP
+mit optionaler Ladegrenze 80 %. Die Leiste zeigt den Akku, `ki laptop` die Restzeit. Anleitung:
+[LAPTOP.md](LAPTOP.md).
+
 ## 6. Speicher und GPU
 
 - **zram** legt komprimierten Swap in den RAM (zstd, 50 %, typisch 3:1). SSD-Swap wird nach
@@ -331,7 +407,8 @@ Was sonst Handarbeit oder Wissen aus der Doku wäre, erledigt das System selbst:
   zram richtig.
 - **earlyoom** beendet bei <5 % freiem RAM *und* <10 % freiem Swap den größten Prozess und verschont
   Xorg, i3, urxvt, Menü, SSH. Danach im Job-Log nachsehen, Batchgröße oder `num_workers` senken.
-- **Persistence Mode** (`ki-gpu.service`) hält den Treiber initialisiert: CUDA startet sofort.
+- **Persistence Mode** (`ki-gpu.service`) hält den Treiber initialisiert: CUDA startet sofort. Auf
+  Laptops bleibt er aus (die GPU soll im Akkubetrieb schlafen); der Dienst legt dort nur die CUDA-Geräte an.
 - **iGPU** (Funktion `igpu`): Monitor ans Mainboard, im BIOS *Advanced → Chipset Configuration*
   **IGPU Multi-Monitor = Enabled** und **Primary Graphics Adapter = Onboard**. Die Funktion erkennt
   iGPU und angeschlossenen Monitor selbst und weigert sich ohne Monitor (sonst bliebe das Bild
@@ -362,6 +439,12 @@ Was sonst Handarbeit oder Wissen aus der Doku wäre, erledigt das System selbst:
 | snapd deinstallieren | ersetzt durch Abschalten | `ubuntu-server-minimal` hängt in 26.04 von snapd ab; ein Purge nähme das Metapaket mit, danach hielte apt DNS, sudo, lvm2 … für verwaist |
 | Zurücksetzen per Neuinstallation erzwingen | ergänzt | `zuruecksetzen` erreicht im Systemtest den frischen Stand; eine Neuinstallation bleibt der Weg für Partitionen und Bootloader |
 | `mitigations=off` | nicht automatisiert | kleiner Gewinn bei GPU-Training, große Sicherheitsfolgen |
+| Laptop per Git-Server oder SSH einrichten | ersetzt | eine Installer-Datei (USB-Stick) oder 30 Minuten Heimnetz-Angebot; kein Konto, kein Dienst |
+| Autologin auf dem Laptop | nicht vorgewählt | ein Laptop kann verloren gehen; nach der Anmeldung startet die Oberfläche trotzdem von selbst |
+| NetworkManager für WLAN | verworfen | dauerhafter Dienst; netplan + wpasupplicant können das, `ki wlan` macht es bedienbar |
+| Claude-App im Kerker | verworfen | Electron braucht eigene Sandbox und Sitzung; stattdessen eigenes Home, eigener Schlüsselbund, Aufräumen beim Schließen |
+| Firefox für die Anmeldung der App | ersetzt durch GNOME Web | Firefox gibt es unter 26.04 nur als Snap, snapd ist aus |
+| Cowork in der Claude-App | nicht eingerichtet | bräuchte eine VM mit KVM im Hintergrund – widerspricht „Rechnen hat Vorrang“ |
 
 ## 8. Grenzen
 
@@ -372,6 +455,11 @@ Was sonst Handarbeit oder Wissen aus der Doku wäre, erledigt das System selbst:
 - **Interpreter:** PyCharm erkennt `~/code/.venv` normalerweise selbst. Sonst einmal *Add Interpreter
   → Existing → ~/code/.venv/bin/python* – der Pfad ist in jedem Projekt gleich.
 - **Lizenzdialog** einmal „ohne Abo fortfahren“ oder aktivieren; der Zustand liegt in `~/.ki/pycharm`.
+- **Claude-App** ist Beta und läuft ohne Kerker. Ihr Schlüsselbund hat ein leeres Kennwort – die
+  Anmeldung liegt damit so offen wie die von Claude im Terminal (nur für dich lesbar).
+- **Installer-Datei und Heimnetz:** die Prüfsumme erkennt Übertragungsfehler, schützt aber nicht vor
+  Manipulation (sie steht in derselben Datei); das Heimnetz-Angebot ist unverschlüsseltes HTTP. Nur im
+  eigenen Netz nutzen; der Zufallscode verhindert Zufallsfunde, nicht das Mitlesen.
 - **Git-Zugangsdaten** liegen unverschlüsselt (nur für dich lesbar) in `~/.ki/basis/git/credentials` –
   für GitHub einen Token mit kurzer Laufzeit nehmen; löschen: Einstellungen → Git.
 - **Strg+C in `ki shell <p> <befehl>`** erreicht nur das Programm; hängt es wirklich, das Fenster schließen.
@@ -463,6 +551,10 @@ Programmdaten in `~/.config` oder `~/.local/share`.
 - [ ] Alt+Enter in PyCharm öffnet Quick-Fixes
 - [ ] `ki setup remove monitor` und wieder `install`: `ki doctor` ohne Leichen
 - [ ] Netzwerkkabel ziehen: Projekt öffnen, Job starten, Dateien – alles geht weiter
+- [ ] Laptop: `ki setup installer` am PC, `bash ki-setup.sh` auf frischem Ubuntu Server – Fragen nur am Anfang
+- [ ] Laptop: Akku in der Leiste, Helligkeits-/Lautstärketasten, Win+N WLAN verbinden, Deckel zu am Netzteil → läuft weiter
+- [ ] Claude-App: Win+C, anmelden (Browser → „Claude öffnen“), schließen, erneut öffnen → noch angemeldet
+- [ ] Git: Menü → Projekt → Git (lazygit): Datei vormerken, Commit; Git-Verlauf (gitk) zeigt ihn
 
 ## 12. Spickzettel
 
@@ -482,4 +574,7 @@ Programmdaten in `~/.config` oder `~/.local/share`.
 | Alles wie frisch (Vorschau) | `sudo ~/.ki/system/zuruecksetzen --vorschau` |
 | Claude im Projekt / vom Handy | `ki claude <projekt>` / `ki claude fern <projekt>` |
 | Setup sichern | `ki setup sichern` (USB-Stick) |
+| Setup für den Laptop | `ki setup installer` (USB-Stick) oder `ki setup teilen` (Heimnetz); dort `ki update <datei\|adresse>` |
+| Claude-App / WLAN (Laptop) | Win+C / Win+N |
+| Git im Terminal | `ki git tui <projekt>` (Leertaste vormerken, `c` Commit, `P` Push, `q` Ende) |
 | Alles prüfen | `ki doctor` |

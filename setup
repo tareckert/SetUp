@@ -7,10 +7,15 @@
 #   ./setup remove <name…>      restlos entfernen: Dateien, Zeilen, Dienste, Pakete, Daten
 #   ./setup reinstall <name…>   entfernen und neu installieren (z. B. für die neueste uv-Version)
 #   ./setup files <name>        zeigen, was eine Funktion außerhalb ihres Ordners angelegt hat
-#   ./setup update              Neuerungen holen (vorher zeigen) und alle Funktionen neu anwenden – aus dem
-#                               Projekt ~/projects/ki-setup, wenn es das gibt, sonst vom Git-Server (origin)
+#   ./setup update [quelle]     Neuerungen holen (vorher zeigen) und alle Funktionen neu anwenden – aus dem
+#                               Projekt ~/projects/ki-setup, wenn es das gibt, sonst von origin. Quelle auch:
+#                               Ordner, .bundle, Installer-Datei ki-setup.sh oder http-Adresse (ki setup teilen)
 #   ./setup projekt             Projekt ki-setup anlegen: hier wird das Setup weiterentwickelt (auch mit Claude)
+#   ./setup installer [ordner]  Installer-Datei ki-setup.sh (ganzes Setup in einer Datei) – z. B. auf den
+#                               USB-Stick, für einen anderen Rechner oder Laptop: bash ki-setup.sh
+#   ./setup teilen [port]       Setup im Heimnetz anbieten, bis Strg+C: anderer Rechner holt es mit curl
 #   ./setup sichern [ordner]    Sicherung als eine Datei (git bundle), z. B. auf den USB-Stick
+#   ./setup vorauswahl          Funktionen, die für dieses Gerät vorgeschlagen werden (Hardware erkannt)
 #   ./setup remove-all          alles entfernen – zurück zum frischen Ubuntu (Projekte bleiben)
 #
 #   --yes        alle Fragen mit der Vorgabe beantworten
@@ -21,9 +26,12 @@ set -uo pipefail
 REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 # shellcheck source=core/lib.sh
 . "$REPO/core/lib.sh"
+# shellcheck source=core/hardware.sh
+. "$REPO/core/hardware.sh"
 
 # Reihenfolge = Installationsreihenfolge (jede Funktion steht hinter allem, was sie braucht)
-ORDER=(basis netz schlank speicher nvidia igpu cuda uv oberflaeche autologin menue pycharm claude dateien monitor node fernzugriff)
+ORDER=(basis netz schlank speicher laptop nvidia igpu cuda uv oberflaeche autologin menue pycharm claude claude-app
+       git-tui git-app dateien monitor node fernzugriff)
 
 KEEP=0
 ARGS=()
@@ -31,7 +39,7 @@ for a in "$@"; do
     case $a in
         --yes|-y)    YES=1 ;;
         --keep-data) KEEP=1 ;;
-        -h|--help)   sed -n '2,20p' "$0"; exit 0 ;;
+        -h|--help)   sed -n '2,25p' "$0"; exit 0 ;;
         *)           ARGS+=("$a") ;;
     esac
 done
@@ -47,6 +55,17 @@ meta() {   # meta <funktion> <VARIABLE>
         . "$REPO/features/$1/feature.sh"
         printf '%s' "${!2}"
     )
+}
+passt() {   # passt <funktion> – passt die Hardware? (feature_passt der Funktion, ohne: immer)
+    (
+        # shellcheck source=/dev/null
+        . "$REPO/features/$1/feature.sh"
+        if declare -F feature_passt >/dev/null; then feature_passt >/dev/null 2>&1; fi
+    )
+}
+vorgeschlagen() {   # gehört zur Vorauswahl dieses Geräts: Standardauswahl und passende Hardware
+    if [ -n "${KI_VORAUSWAHL+x}" ]; then [[ " $KI_VORAUSWAHL " == *" $1 "* ]] || [ "$(meta "$1" CORE)" = 1 ]; return; fi
+    [ "$(meta "$1" DEFAULT)" = 1 ] && passt "$1"
 }
 known()     { [ -f "$REPO/features/$1/feature.sh" ]; }
 installed() { [ -f "$KI_DIR/$1/.installed" ]; }
@@ -295,28 +314,70 @@ quelle() {
     elif [ -d "$SETUP_PROJEKT/.git" ] && [ "$(readlink -f "$SETUP_PROJEKT")" != "$REPO" ]; then printf '%s\n' "$SETUP_PROJEKT"
     else git -C "$REPO" remote get-url origin 2>/dev/null; fi
 }
-do_update() {
-    local new f inst=() q
-    git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || { err "$REPO ist kein Git-Repo"; return 1; }
-    q=$(quelle)
-    [ -n "$q" ] || { err "Keine Quelle für Neuerungen – Setup-Projekt anlegen: ./setup projekt"; return 1; }
-    say "Suche Neuerungen in $q …"
-    git -C "$REPO" fetch -q "$q" HEAD 2>/dev/null || { err "Kein Zugriff auf $q"; return 1; }
-    new=$(git -C "$REPO" log --oneline HEAD..FETCH_HEAD 2>/dev/null)
-    if [ -z "$new" ]; then say "Setup ist aktuell."
+# Installer-Datei (ki-setup.sh) auspacken, ohne sie auszuführen – gleiche Prüfung wie in der Datei selbst
+ist_installer() { [ -f "$1" ] && head -n 3 "$1" 2>/dev/null | grep -q '^# KI-WORKSTATION-INSTALLER'; }
+installer_entpacken() {   # installer_entpacken <datei> <ordner> → <ordner>/setup
+    local soll ist
+    soll=$(sed -n 's/^KI_PRUEFSUMME="\([0-9a-f]*\)"$/\1/p' "$1" | head -n1)
+    ist=$(awk 'f; /^__NUTZLAST__$/ {f = 1}' "$1" | sha256sum); ist=${ist%% *}
+    if [ -z "$soll" ] || [ "$soll" != "$ist" ]; then err "$1 ist unvollständig oder beschädigt (Prüfsumme)"; return 1; fi
+    awk 'f; /^__NUTZLAST__$/ {f = 1}' "$1" | base64 -d | tar -xzf - -C "$2" || { err "Auspacken fehlgeschlagen"; return 1; }
+}
+quelle_holbar() {   # quelle_holbar <quelle> <zwischenordner> → Git-Quelle (Installer und http-Angebot ausgepackt)
+    local q=$1 tmp=$2
+    case $q in
+        http://*|https://*)
+            if ! GIT_TERMINAL_PROMPT=0 timeout 30 git ls-remote -q "$q" HEAD >/dev/null 2>&1; then   # Installer-Angebot
+                curl -fsSL --max-time 300 "$q" -o "$tmp/ki-setup.sh" || { err "Nicht erreichbar: $q"; return 1; }
+                q="$tmp/ki-setup.sh"
+            fi ;;
+        *)  [ -e "$q" ] && q=$(readlink -f "$q") ;;   # git -C ändert das Verzeichnis – Pfad absolut machen
+    esac
+    if ist_installer "$q"; then
+        installer_entpacken "$q" "$tmp" || return 1
+        q="$tmp/setup"
+    elif [ -f "$q" ] && [[ $q != *.bundle ]]; then
+        err "$q ist weder Installer-Datei (ki-setup.sh) noch Sicherung (.bundle)"; return 1
+    fi
+    printf '%s\n' "$q"
+}
+neuerungen_holen() {   # neuerungen_holen <quelle> – neue Commits zeigen und (vorwärts) einspielen
+    local anzeige=$1 q tmp new rc=0
+    tmp=$(mktemp -d) || return 1
+    say "Suche Neuerungen in $anzeige …"
+    if q=$(quelle_holbar "$anzeige" "$tmp"); then
+        git -C "$REPO" fetch -q "$q" HEAD 2>/dev/null || { err "Kein Zugriff auf $anzeige"; rc=1; }
     else
-        if ! git -C "$REPO" merge-base --is-ancestor HEAD FETCH_HEAD; then
-            err "Hier gibt es Änderungen, die in $q fehlen – erst dort zusammenführen (git -C $REPO log)"; return 1
-        fi
-        printf '%sNeu:%s\n' "$C_B" "$C_0"; printf '%s\n' "$new" | sed 's/^/  /'
-        ask "Einspielen?" j || return 1
-        git -C "$REPO" merge -q --ff-only FETCH_HEAD || { err "Einspielen fehlgeschlagen – lokale Änderungen? git -C $REPO status"; return 1; }
+        rc=1
+    fi
+    rm -rf "$tmp"
+    [ $rc = 0 ] || return 1
+    new=$(git -C "$REPO" log --oneline HEAD..FETCH_HEAD 2>/dev/null)
+    if [ -z "$new" ]; then say "Setup ist aktuell."; return 0; fi
+    if ! git -C "$REPO" merge-base --is-ancestor HEAD FETCH_HEAD; then
+        err "Hier gibt es Änderungen, die in $anzeige fehlen – erst dort zusammenführen (git -C $REPO log)"; return 1
+    fi
+    printf '%sNeu:%s\n' "$C_B" "$C_0"; printf '%s\n' "$new" | sed 's/^/  /'
+    ask "Einspielen?" j || return 1
+    git -C "$REPO" merge -q --ff-only FETCH_HEAD || { err "Einspielen fehlgeschlagen – lokale Änderungen? git -C $REPO status"; return 1; }
+}
+do_update() {   # do_update [quelle] – Neuerungen holen, dann alle installierten Funktionen neu anwenden
+    local f inst=() anzeige failed=()
+    git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || { err "$REPO ist kein Git-Repo"; return 1; }
+    anzeige=${1:-$(quelle)}
+    if [ "$(readlink -f "$anzeige" 2>/dev/null)" = "$REPO" ]; then
+        :   # install.sh: der Stand ist schon übernommen – nur neu anwenden
+    elif [ -z "$anzeige" ]; then
+        err "Keine Quelle für Neuerungen. Angeben: ki update /media/ki/STICK/ki-setup.sh (Installer-Datei),"
+        err "einen Ordner, eine .bundle-Sicherung oder die Adresse, die \"ki setup teilen\" am anderen Rechner zeigt."
+        return 1
+    else
+        neuerungen_holen "$anzeige" || return 1
     fi
     for f in "${ORDER[@]}"; do installed "$f" && inst+=("$f"); done
     say "Wende installierte Funktionen erneut an (nur Änderungen werden geschrieben) …"
     preflight
     apt_update_once || true
-    local failed=()
     for f in "${inst[@]}"; do install_one "$f" || failed+=("$f"); done
     finish "${failed[@]}"
 }
@@ -332,19 +393,71 @@ do_projekt() {   # Projekt ki-setup: Entwicklungs-Kopie des Setups, Quelle für 
     note "Tests dort: ki test ki-setup. Übernehmen ins laufende System: ki update (zeigt die neuen Commits vorher)."
 }
 
-do_sichern() {   # git bundle: das ganze Repo mit Verlauf in einer Datei – wiederherstellen: git clone <datei>
-    local ziel=${1:-} src d f
-    if [ -z "$ziel" ]; then
-        for d in /media/ki/*/; do [ -d "$d" ] && [ -w "$d" ] && { ziel=${d%/}; break; }; done
-        [ -n "$ziel" ] || ziel="$HOME/shared_data"
+ablage() {   # ablage [ordner] – wohin Dateien für einen anderen Rechner: angegeben, USB-Stick, sonst ~/shared_data
+    local d
+    if [ -n "${1:-}" ]; then printf '%s\n' "$1"; return; fi
+    for d in /media/ki/*/; do [ -d "$d" ] && [ -w "$d" ] && { printf '%s\n' "${d%/}"; return; }; done
+    printf '%s\n' "$HOME/shared_data"
+}
+setup_quelle() { if [ -d "$SETUP_PROJEKT/.git" ]; then echo "$SETUP_PROJEKT"; else echo "$REPO"; fi; }
+
+installer_bauen() {   # installer_bauen <repo> <datei> – ki-setup.sh: Kopf + Repo (mit Verlauf) als Nutzlast
+    local src=$1 datei=$2 tmp summe stand rc
+    tmp=$(mktemp -d) || return 1
+    if ! git clone -q --no-local "$src" "$tmp/setup" 2>/dev/null; then
+        err "Kopie von $src fehlgeschlagen"; rm -rf "$tmp"; return 1
     fi
+    git -C "$tmp/setup" remote remove origin 2>/dev/null
+    stand=$(git -C "$tmp/setup" log -1 --format='%h vom %cd' --date=short)
+    if tar -czf "$tmp/n.tgz" -C "$tmp" setup && base64 -w 76 "$tmp/n.tgz" > "$tmp/n.b64"; then
+        summe=$(sha256sum < "$tmp/n.b64"); summe=${summe%% *}
+        { sed -e "s|@SUMME@|$summe|" -e "s|@STAND@|$stand|" -e "s|@DATUM@|$(date '+%F %H:%M')|" "$REPO/core/installer-kopf.sh"
+          echo "__NUTZLAST__"; cat "$tmp/n.b64"; } > "$datei.neu" && chmod 755 "$datei.neu" && mv "$datei.neu" "$datei"
+        rc=$?
+    else
+        err "Packen fehlgeschlagen"; rc=1
+    fi
+    rm -rf "$tmp"
+    return $rc
+}
+do_installer() {   # Installer-Datei für einen anderen Rechner (Laptop): bash ki-setup.sh
+    local ziel src datei
+    ziel=$(ablage "${1:-}")
     if [ ! -d "$ziel" ] || [ ! -w "$ziel" ]; then err "Kein beschreibbarer Ordner: $ziel"; return 1; fi
-    src=$REPO; [ -d "$SETUP_PROJEKT/.git" ] && src=$SETUP_PROJEKT
+    src=$(setup_quelle); datei="$ziel/ki-setup.sh"
+    installer_bauen "$src" "$datei" || return 1
+    ok "Installer-Datei: $datei ($(du -h "$datei" | cut -f1), Stand $(git -C "$src" log -1 --format='%h vom %cd' --date=short))"
+    [ -n "$(git -C "$src" status --porcelain 2>/dev/null)" ] && note "Nicht committete Änderungen in $src sind nicht enthalten."
+    note "Auf dem anderen Rechner (frisches Ubuntu Server, normaler Benutzer): bash ki-setup.sh"
+    note "Schon eingerichtet? Dort: ki update $datei – Anleitung: Menü → Hilfe → Laptop"
+}
+do_teilen() {   # Setup im Heimnetz anbieten – im Vordergrund, bis Strg+C (höchstens 30 Minuten)
+    local port=${1:-8765} tmp ip code
+    command -v python3 >/dev/null 2>&1 || { err "python3 fehlt"; return 1; }
+    ip=${KI_TEILEN_IP:-}   # Tests: feste Adresse
+    [ -n "$ip" ] || ip=$(ip -4 -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+    [ -n "$ip" ] || ip=$(ip -4 -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/, "", $4); print $4; exit}')
+    [ -n "$ip" ] || { err "Keine Netzwerkadresse – ist der Rechner im Netz?"; return 1; }
+    tmp=$(mktemp -d) || return 1
+    say "Packe das Setup aus $(setup_quelle) …"
+    if installer_bauen "$(setup_quelle)" "$tmp/ki-setup.sh"; then
+        code=$(python3 -I -c 'import secrets; print(secrets.token_urlsafe(9))')
+        python3 "$REPO/core/teilen.py" "$tmp/ki-setup.sh" "$ip" "$port" "$code"
+    fi
+    rm -rf "$tmp"
+}
+
+do_sichern() {   # git bundle: das ganze Repo mit Verlauf in einer Datei – wiederherstellen: git clone <datei>
+    local ziel src f
+    ziel=$(ablage "${1:-}")
+    if [ ! -d "$ziel" ] || [ ! -w "$ziel" ]; then err "Kein beschreibbarer Ordner: $ziel"; return 1; fi
+    src=$(setup_quelle)
     f="$ziel/ki-setup-$(date +%Y%m%d-%H%M).bundle"
     git -C "$src" bundle create "$f" --all >/dev/null 2>&1 || { err "Sicherung fehlgeschlagen"; return 1; }
     git -C "$src" bundle verify "$f" >/dev/null 2>&1 || { err "Sicherung ist beschädigt: $f"; return 1; }
     ok "Setup gesichert: $f ($(du -h "$f" | cut -f1), aus $src)"
     note "Wiederherstellen: git clone $f ~/.ki/system  &&  ~/.ki/system/install.sh"
+    note "Für einen anderen Rechner gibt es die Installer-Datei: ki setup installer"
 }
 
 # Auswahl in der Konsole – ohne gum, funktioniert schon auf dem frischen System
@@ -354,7 +467,7 @@ do_select() {
     for f in "${ORDER[@]}"; do installed "$f" && first=0; done
     for f in "${ORDER[@]}"; do
         if installed "$f"; then sel[$f]=1
-        elif [ $first = 1 ] && [ "$(meta "$f" DEFAULT)" = 1 ]; then sel[$f]=1
+        elif [ $first = 1 ] && vorgeschlagen "$f"; then sel[$f]=1
         else sel[$f]=0; fi
     done
     if [ "$YES" != 1 ]; then
@@ -397,7 +510,7 @@ LOG="$KI_DIR/basis/logs/setup-$(date +%Y%m%d-%H%M%S).log"
 cmd=${1:-select}
 [ $# -gt 0 ] && shift
 case $cmd in
-    list|status|files|quelle|sichern) ;;
+    list|status|files|quelle|sichern|installer|teilen|vorauswahl) ;;
     *) exec > >(tee -a "$LOG") 2>&1 ;;
 esac
 case $cmd in
@@ -407,9 +520,12 @@ case $cmd in
     remove)     [ $# -gt 0 ] || { err "Aufruf: ./setup remove <funktion…>"; exit 2; }; do_remove "$@" ;;
     reinstall)  [ $# -gt 0 ] || exit 2; YES=1 KEEP=1 do_remove "$@" && do_install "$@" ;;
     files)      do_files "$@" ;;
-    update)     do_update ;;
+    update)     do_update "$@" ;;
     projekt)    do_projekt ;;
     sichern)    do_sichern "$@" ;;
+    installer)  do_installer "$@" ;;
+    teilen)     do_teilen "$@" ;;
+    vorauswahl) for f in "${ORDER[@]}"; do vorgeschlagen "$f" && echo "$f"; done ;;
     quelle)     quelle ;;
     remove-all)
         REMOVE_ALL=1

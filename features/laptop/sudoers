@@ -1,0 +1,2 @@
+# /etc/sudoers.d/ki-laptop – KI-Workstation (Funktion laptop): Deckel, Akku-Ladegrenze, WLAN ohne Passwort
+@USER@ ALL=(root) NOPASSWD: /opt/ki/laptop/ki-laptop-root

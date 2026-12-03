@@ -6,6 +6,9 @@ DEFAULT=1
 NEEDS="oberflaeche"
 PACKAGES=""
 
+# Laptops gehen leicht verloren: dort nicht vorausgewählt (Anmelden mit Passwort, dann startet die Oberfläche)
+feature_passt() { ! hw_laptop; }
+
 feature_install() {
     sys_file autologin.conf /etc/systemd/system/getty@tty1.service.d/ki-autologin.conf
     $SUDO systemctl daemon-reload

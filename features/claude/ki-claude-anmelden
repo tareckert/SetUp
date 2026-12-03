@@ -153,6 +153,8 @@ def durchreichen(fd, pid):
 
 
 def main():
+    # Zeile für Zeile ausgeben, auch in eine Pipe (sonst sähe ein Aufrufer die Adresse erst am Ende)
+    sys.stdout.reconfigure(line_buffering=True)
     if not os.access(CLAUDE, os.X_OK):
         sys.exit(f"{R}✘{N} Claude Code fehlt ({CLAUDE}) – ki setup install claude")
     ordner = tempfile.mkdtemp(prefix="ki-anmelden-")

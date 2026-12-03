@@ -12,7 +12,7 @@ GUI=0; [ -n "${DISPLAY:-}" ] && GUI=1
 has() { [ -f "$HOME/.ki/$1/.installed" ]; }
 
 conf_get() { ( # shellcheck disable=SC2034  # Vorgaben, falls die Datei fehlt
-               DPI=96 SCHRIFT=11 SCHONER=10 TASTATUR="" WIEDERHOLUNG="250 40" BILDSCHIRM="" AUTOSTART=ja
+               DPI=auto SCHRIFT=11 SCHONER=10 TASTATUR="" WIEDERHOLUNG="250 40" BILDSCHIRM="" AUTOSTART=ja
                # shellcheck source=/dev/null
                [ -f "$CONF" ] && . "$CONF"; printf '%s' "${!1}" ); }
 conf_set() {   # Wert ersetzen, Kommentar am Zeilenende bleibt
@@ -58,12 +58,24 @@ monitor_dialog() {
     fi
 }
 
+skalierung() {   # "125 %" bzw. "automatisch: 125 %"
+    local d e
+    d=$(conf_get DPI)
+    if [ "$d" = auto ]; then
+        e=$("$KI" anzeige dpi 2>/dev/null); [[ $e =~ ^[0-9]+$ ]] || e=96
+        printf 'automatisch: %s %%' "$((e * 100 / 96))"
+    else printf '%s %%' "$((d * 100 / 96))"; fi
+}
 scale_dialog() {
-    local cur sel
-    cur=$(conf_get DPI)
-    sel=$(ui_choose "Skalierung (jetzt $((cur * 100 / 96)) %) – gilt für neue Fenster" \
+    local sel
+    sel=$(ui_choose "Skalierung (jetzt $(skalierung)) – gilt für neue Fenster" \
+        "Automatisch nach Bildschirmgröße" \
         "100 %  (96 dpi)" "125 %  (120 dpi)" "150 %  (144 dpi)" "175 %  (168 dpi)" "200 %  (192 dpi)") || return
-    sel=${sel#*(}; conf_set DPI "${sel%% *}"; apply
+    case $sel in
+        Auto*) conf_set DPI auto ;;
+        *)     sel=${sel#*(}; conf_set DPI "${sel%% *}" ;;
+    esac
+    apply
     say_ok "Neue Fenster nutzen die Skalierung; PyCharm beim nächsten Start, Leiste nach Win+Shift+R."; pause
 }
 
@@ -118,6 +130,28 @@ timezone_dialog() {
     clear_screen
     sudo timedatectl set-timezone "$sel" && say_ok "Zeitzone: $sel"
     pause
+}
+
+laptop_dialog() {   # Deckel, Akku schonen, Helligkeit – Funktion laptop
+    local c L="$KI laptop"
+    while :; do
+        clear_screen
+        ui_box "Laptop"
+        $L status >&2
+        printf '\n' >&2
+        c=$(ui_choose "" "Deckel zu am Netzteil: weiterlaufen (für Training)" "Deckel zu: immer Bereitschaft" \
+            "Akku schonen (nur bis 80 % laden)" "Akku normal (bis 100 % laden)" \
+            "Bildschirm heller" "Bildschirm dunkler" "Zurück") || return
+        case $c in
+            *weiterlaufen*) $L deckel weiterlaufen >/dev/null || pause ;;
+            *Bereitschaft)  $L deckel standby >/dev/null || pause ;;
+            "Akku schonen"*) $L akku schonen >&2 || true; pause ;;
+            "Akku normal"*) $L akku normal >&2 || true; pause ;;
+            *heller)        $L helligkeit +10 >/dev/null || pause ;;
+            *dunkler)       $L helligkeit -10 >/dev/null || pause ;;
+            *)              return ;;
+        esac
+    done
 }
 
 pycharm_mem_dialog() {
@@ -185,10 +219,11 @@ while :; do
     items=()
     if has oberflaeche; then
         [ $GUI = 1 ] && items+=("Bildschirm: Auflösung & zweiter Monitor")
-        items+=("Skalierung ($(( $(conf_get DPI) * 100 / 96 )) %)" "Schriftgröße im Terminal ($(conf_get SCHRIFT))"
+        items+=("Skalierung ($(skalierung))" "Schriftgröße im Terminal ($(conf_get SCHRIFT))"
                 "Bildschirm aus nach ($(conf_get SCHONER) Min)" "Tastatur"
                 "Oberfläche automatisch starten ($(conf_get AUTOSTART))")
     fi
+    has laptop && items+=("WLAN" "Laptop: Deckel, Akku, Helligkeit")
     items+=("Git: Name, E-Mail, Zugangsdaten" "Zeitzone")
     has pycharm && items+=("PyCharm-Speicher")
     has menue && items+=("CPU-Modus")
@@ -201,6 +236,8 @@ while :; do
         "Bildschirm aus"*) screensaver_dialog ;;
         Tastatur)       keyboard_dialog ;;
         Oberfläche*)    autostart_dialog ;;
+        WLAN)           "$KI" wlan dialog ;;
+        Laptop*)        laptop_dialog ;;
         Git*)           git_dialog ;;
         Zeitzone)       timezone_dialog ;;
         PyCharm*)       pycharm_mem_dialog ;;

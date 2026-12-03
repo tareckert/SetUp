@@ -1,0 +1,86 @@
+#!/usr/bin/python3 -I
+"""pgp-fingerabdruck <schlüsseldatei> – Fingerabdrücke der Hauptschlüssel einer OpenPGP-Datei
+
+Gibt je Hauptschlüssel eine Zeile aus (Großbuchstaben, ohne Leerzeichen) – für Schlüssel von
+Paketquellen, bevor apt ihnen vertraut. Liest ASCII-Armor (.asc) und binäre Dateien (.gpg), Version 4
+(SHA-1, 40 Zeichen) und Version 6 (SHA-256, 64 Zeichen). Ohne gpg: das fehlt auf Ubuntu minimized.
+"""
+import base64
+import binascii
+import hashlib
+import sys
+
+ANFANG = "-----BEGIN PGP PUBLIC KEY BLOCK-----"
+ENDE = "-----END PGP PUBLIC KEY BLOCK-----"
+
+
+def binaer(daten: bytes) -> bytes:
+    text = daten.decode("ascii", "replace")
+    if ANFANG not in text:
+        return daten
+    rumpf = text.split(ANFANG, 1)[1].split(ENDE, 1)[0]
+    zeilen = rumpf.strip("\r\n").splitlines()
+    if "" in (z.strip() for z in zeilen):   # Kopfzeilen (Version: …) enden mit einer Leerzeile
+        while zeilen and zeilen[0].strip():
+            zeilen.pop(0)
+    b64 = "".join(z.strip() for z in zeilen if z.strip() and not z.startswith("="))
+    try:
+        return base64.b64decode(b64, validate=True)
+    except (binascii.Error, ValueError):
+        sys.exit("pgp-fingerabdruck: Armor ist beschädigt")
+
+
+def pakete(daten: bytes):
+    """(tag, inhalt) aller Pakete – altes und neues Paketformat"""
+    i = 0
+    while i < len(daten):
+        kopf = daten[i]
+        if not kopf & 0x80:
+            sys.exit("pgp-fingerabdruck: keine OpenPGP-Daten")
+        if kopf & 0x40:                                   # neues Format
+            tag = kopf & 0x3F
+            o1 = daten[i + 1]
+            if o1 < 192:
+                laenge, i = o1, i + 2
+            elif o1 < 224:
+                laenge, i = ((o1 - 192) << 8) + daten[i + 2] + 192, i + 3
+            elif o1 == 255:
+                laenge, i = int.from_bytes(daten[i + 2:i + 6], "big"), i + 6
+            else:
+                sys.exit("pgp-fingerabdruck: Teil-Längen gibt es bei Schlüsseln nicht")
+        else:                                             # altes Format
+            tag, art = (kopf >> 2) & 0x0F, kopf & 0x03
+            if art == 3:
+                laenge, i = len(daten) - i - 1, i + 1
+            else:
+                n = (1, 2, 4)[art]
+                laenge, i = int.from_bytes(daten[i + 1:i + 1 + n], "big"), i + 1 + n
+        if i + laenge > len(daten):
+            sys.exit("pgp-fingerabdruck: Datei ist abgeschnitten")
+        yield tag, daten[i:i + laenge]
+        i += laenge
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        sys.exit(__doc__.strip().splitlines()[0])
+    with open(sys.argv[1], "rb") as f:
+        daten = binaer(f.read())
+    gefunden = False
+    for tag, inhalt in pakete(daten):
+        if tag != 6 or not inhalt:                        # 6 = Hauptschlüssel (14 wären Unterschlüssel)
+            continue
+        if inhalt[0] == 4:
+            fp = hashlib.sha1(b"\x99" + len(inhalt).to_bytes(2, "big") + inhalt).hexdigest()
+        elif inhalt[0] == 6:
+            fp = hashlib.sha256(b"\x9b" + len(inhalt).to_bytes(4, "big") + inhalt).hexdigest()
+        else:
+            continue
+        print(fp.upper())
+        gefunden = True
+    if not gefunden:
+        sys.exit("pgp-fingerabdruck: kein Schlüssel gefunden")
+
+
+if __name__ == "__main__":
+    main()

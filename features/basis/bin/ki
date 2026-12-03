@@ -26,7 +26,9 @@ KI_DIR="$HOME/.ki"
 KI_PROJECTS="$HOME/projects"
 KI_SHARED="$HOME/shared_data"
 KI_PYCHARM="/opt/ki/pycharm/current"
-KI_IDE_XMX="2048m"
+# PyCharm-Heap nach RAM: 8 GB → 1 GB, 12 GB → 1,5 GB, mehr → 2 GB (Laptop mit wenig RAM bleibt flüssig)
+KI_IDE_XMX=$(awk '/^MemTotal:/ {m = $2 / 1048576; print (m <= 8.5 ? "1024m" : (m <= 12.5 ? "1536m" : "2048m"))}' /proc/meminfo 2>/dev/null)
+KI_IDE_XMX=${KI_IDE_XMX:-2048m}
 KI_IDE_MAX=3                       # höchstens so viele PyCharm-Fenster gleichzeitig
 # Ergänzt ki in PyCharms vmoptions: kein Update-Check und keine Tipps/Rückfragen beim Start
 KI_IDE_FLAGS="-XX:+UseStringDeduplication -Dide.no.platform.update=true -Didea.initially.ask.config=never -Djb.consents.confirmation.enabled=false -Dide.show.tips.on.startup.default.value=false"
@@ -170,7 +172,9 @@ claude_laeuft() {   # gibt "projekt[, …]" aus, wenn Claude oder die Fernsteuer
     local f p m pid out=""
     for f in "$KI_RUN"/claude-*; do
         pid=${f##*-}; kill -0 "$pid" 2>/dev/null || continue
-        read -r p m < "$f"; out+="${out:+, }$p"; [ "$m" = fern ] && out+=" (Fernsteuerung)"
+        read -r p m < "$f"
+        if [ "$m" = app ]; then out+="${out:+, }Claude-App"; continue; fi
+        out+="${out:+, }$p"; [ "$m" = fern ] && out+=" (Fernsteuerung)"
     done
     [ -n "$out" ] && printf '%s\n' "$out"
 }
@@ -220,6 +224,10 @@ kerker_build() {
                  --bind "$P/.ki/claude/verlauf" "$H/.config/claude/projects"
                  --bind "$P/.ki/claude/dateien" "$H/.config/claude/file-history"
                  --setenv CLAUDE_CONFIG_DIR "$H/.config/claude")
+    fi
+    # lazygit (Funktion git-tui): Einstellungen und Zustand für alle Projekte gemeinsam in ~/.ki/git-tui
+    if [ -d "$KI_DIR/git-tui/lazygit" ]; then
+        KERKER+=(--bind "$KI_DIR/git-tui/lazygit" "$H/.config/lazygit" --setenv CONFIG_DIR "$H/.config/lazygit")
     fi
     [ -d "$KI_SHARED" ] && KERKER+=(--ro-bind "$KI_SHARED" "$H/shared_data")
 
@@ -493,6 +501,13 @@ cmd_new() {
     [ -f "$REPO/features/basis/templates/common/CLAUDE.md" ] && cp "$REPO/features/basis/templates/common/CLAUDE.md" "$P/code/CLAUDE.md"
     cp -r "$tdir/." "$P/code/" && rm -f "$P/code/profil" "$P/code/beschreibung"
     sed -i "s/@NAME@/$name/g" "$P/code/README.md" "$P/code/package.json" "$P/code/CLAUDE.md" 2>/dev/null
+    # Hardware dieses Rechners (PC oder Laptop, mit oder ohne NVIDIA) – damit Claude passend rät
+    if [ -f "$P/code/CLAUDE.md" ] && grep -qx '@HARDWARE@' "$P/code/CLAUDE.md"; then
+        # shellcheck source=core/hardware.sh
+        . "$REPO/core/hardware.sh"
+        HW=$(hw_fuer_claude) awk '$0 == "@HARDWARE@" {print ENVIRON["HW"]; next} {print}' "$P/code/CLAUDE.md" > "$P/code/CLAUDE.md.neu" &&
+            mv "$P/code/CLAUDE.md.neu" "$P/code/CLAUDE.md"
+    fi
     if command -v git >/dev/null 2>&1; then
         git -C "$P/code" init -q -b main 2>/dev/null || git -C "$P/code" init -q
     fi
@@ -923,8 +938,37 @@ cmd_git() {
             n=$(grep -c . "$KI_GIT/credentials" 2>/dev/null)
             printf 'Zugangsdaten:  %s gespeichert (Git fragt beim ersten Push und merkt sie sich)\n' "${n:-0}"
             printf 'Einstellungen: %s\n' "$KI_GIT/config" ;;
-        *) die "Aufruf: ki git [status | name \"Name\" mail | vergessen]" ;;
+        tui|lazygit) shift; git_werkzeug git-tui "Git" "$@" -- env XDG_STATE_HOME=/tmp lazygit ;;
+        app|gui)     shift; git_werkzeug git-app "Git" "$@" -- git gui ;;
+        verlauf|gitk) shift; git_werkzeug git-app "Verlauf" "$@" -- gitk --all ;;
+        *) die "Aufruf: ki git [status | name \"Name\" mail | vergessen | tui|app|verlauf [projekt]]" ;;
     esac
+}
+git_werkzeug() {   # git_werkzeug <funktion> <titel> [projekt] -- <befehl…> – im Kerker des Projekts
+    local f=$1 titel=$2 p=""; shift 2
+    [ "${1:-}" != -- ] && { p=$1; shift; }
+    [ "${1:-}" = -- ] || die "Aufruf: ki git tui|app|verlauf [projekt]"
+    shift
+    has "$f" || die "Dafür fehlt die Funktion $f – ki setup install $f"
+    if [ -z "$p" ]; then   # im Projektordner? Sonst auswählen
+        case $PWD/ in "$KI_PROJECTS"/?*/*) p=${PWD#"$KI_PROJECTS"/}; p=${p%%/*} ;; esac
+    fi
+    if [ -z "$p" ]; then
+        # shellcheck source=core/ui.sh
+        . "$REPO/core/ui.sh"
+        p=$(projects_by_use | ui_filter "$titel – welches Projekt? (tippen filtert)") || exit 0
+    fi
+    need_project "$p"
+    [ -d "$(proj_dir "$p")/code/.git" ] || die "$p ist noch kein Git-Repo – im Projekt-Terminal: git init"
+    if [ "$f" = git-app ]; then
+        [ -n "${DISPLAY:-}" ] || die "git gui und gitk brauchen die Oberfläche."
+        setsid -f "$SELF" shell "$p" -- "$@" </dev/null >/dev/null 2>&1
+        info "$titel für $p öffnet sich …"
+    elif [ -n "${DISPLAY:-}" ] && has oberflaeche && [ ! -t 0 ]; then
+        exec "$REPO/features/oberflaeche/bin/ki-fenster" --titel "$titel $p" -- "$SELF" shell "$p" -- "$@"
+    else
+        cmd_shell "$p" -- "$@"
+    fi
 }
 
 power_mode() {
@@ -980,6 +1024,9 @@ cmd_doctor() {
     # shellcheck source=/dev/null
     v=$( . /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-?}")
     ok "$v · Kernel $(uname -r)"
+    # shellcheck source=core/hardware.sh
+    . "$REPO/core/hardware.sh"
+    ok "$(hw_zusammenfassung)"
     lst=""; for f in "$REPO"/features/*/; do f=${f%/}; f=${f##*/}; has "$f" && lst+="$f "; done
     ok "Funktionen: ${lst:-keine}"
     for f in "$KI_DIR"/*/.manifest; do
@@ -1005,14 +1052,26 @@ cmd_doctor() {
             [ "${f%%.*}" -lt 580 ] 2>/dev/null &&
                 hint "Treiber $f ist älter als 580 – PyTorch von PyPI (CUDA 13) findet dann keine GPU" "ki setup reinstall nvidia"
             if [[ $(cut -d, -f3 <<< "$out") == *Enabled* ]]; then ok "Persistence Mode an"
+            elif hw_laptop; then ok "Persistence Mode aus – Laptop: die GPU darf schlafen (spart Akku)"
             else hint "Persistence Mode aus" "sudo systemctl start ki-gpu"; fi
             if [ -e /dev/nvidia-uvm ]; then ok "CUDA-Gerät /dev/nvidia-uvm vorhanden (nötig im Kerker)"
             else bad "/dev/nvidia-uvm fehlt – CUDA im Kerker findet keine GPU" "sudo systemctl restart ki-gpu  oder neu starten"; fi
-            if [[ $(cut -d, -f4 <<< "$out") == *Enabled* ]]; then
-                hint "Bildschirm hängt an der RTX – Xorg belegt VRAM ($(cut -d, -f5 <<< "$out" | tr -d ' ') MiB belegt)" \
-                     "Monitor ans Mainboard + ki setup install igpu"
-            else ok "RTX frei von Grafikausgabe – volles VRAM für CUDA"; fi
+            if [[ $(cut -d, -f4 <<< "$out") != *Enabled* ]]; then ok "GPU frei von Grafikausgabe – volles VRAM für CUDA"
+            elif hw_laptop; then ok "Bildschirm läuft über die NVIDIA-GPU ($(cut -d, -f5 <<< "$out" | tr -d ' ') MiB VRAM belegt)"
+            else hint "Bildschirm hängt an der NVIDIA-GPU – Xorg belegt VRAM ($(cut -d, -f5 <<< "$out" | tr -d ' ') MiB belegt)" \
+                      "Monitor ans Mainboard + ki setup install igpu"; fi
         fi
+    fi
+
+    if has laptop; then
+        sect "Laptop"
+        "$REPO/features/laptop/bin/ki-laptop" status 2>/dev/null | sed -n '/^Ändern/q; /./p' |
+            while IFS= read -r v; do ok "$v"; done
+        hw_akku >/dev/null || hint "Kein Akku gefunden – ist das ein Laptop?"
+        hw_wlan >/dev/null ||
+            hint "Kein WLAN-Adapter erkannt" "Treiber/Firmware: lspci -k, sudo ubuntu-drivers list – bis dahin Kabel oder Handy per USB"
+        if [ -e /etc/netplan/60-ki-laptop.yaml ]; then ok "Netzwerk: Booten ohne Kabel ohne Wartezeit, jedes Kabel bekommt eine Adresse"
+        else bad "Netzwerk-Datei /etc/netplan/60-ki-laptop.yaml fehlt" "ki setup reinstall laptop"; fi
     fi
 
     if has pycharm; then
@@ -1044,12 +1103,28 @@ cmd_doctor() {
         else bad "Claude Code fehlt unter /opt/ki/claude" "ki claude update"; fi
         v=$(claude_laeuft) && hint "läuft gerade: $v" "vor langen Trainings das Fenster schließen"
     fi
+    if has claude-app; then
+        sect "Claude-App"
+        if v=$(dpkg-query -W -f='${Version}' claude-desktop 2>/dev/null) && [ -n "$v" ]; then ok "Claude Desktop $v (Beta)"
+        else bad "Claude Desktop fehlt" "ki setup reinstall claude-app"; fi
+        if command -v gnome-keyring-daemon >/dev/null 2>&1; then ok "Schlüsselbund für die Anmeldung (gnome-keyring)"
+        else bad "gnome-keyring fehlt – die App vergisst die Anmeldung" "ki setup reinstall claude-app"; fi
+        if claude_laeuft | grep -q Claude-App; then hint "Die Claude-App läuft gerade (300–600 MB RAM)" "vor langen Trainings schließen"; fi
+    fi
     [ -e "$HOME/.claude" ] || [ -e "$HOME/.local/share/claude" ] &&
         hint "Von Hand installiertes Claude Code in ~/.claude bzw. ~/.local" "ki setup install claude – übernimmt die Anmeldung und räumt auf"
 
     sect "Git"
     if v=$(git config --global user.name 2>/dev/null) && [ -n "$v" ]; then ok "Commits als $v <$(git config --global user.email 2>/dev/null)>"
     else hint "Kein Name für Git-Commits" "Menü → Einstellungen → Git, oder ki git name \"Vorname Nachname\" mail@beispiel.de"; fi
+    if has git-tui; then
+        if command -v lazygit >/dev/null 2>&1; then ok "Git im Terminal: lazygit (Menü → Projekt → Git)"
+        else bad "lazygit fehlt" "ki setup reinstall git-tui"; fi
+    fi
+    if has git-app; then
+        if command -v git-gui >/dev/null 2>&1 || [ -x /usr/lib/git-core/git-gui ]; then ok "Git als App: git gui und gitk"
+        else bad "git gui fehlt" "ki setup reinstall git-app"; fi
+    fi
 
     sect "Speicher"
     ok "$(free -m | awk '/^Mem:/ {printf "RAM %.1f GiB, davon %.1f GiB verfügbar", $2/1024, $7/1024}')"
@@ -1168,7 +1243,13 @@ EOF
     has monitor && echo "  ki top [cpu]                GPU-/CPU-Monitor"
     has pycharm && echo "  ki pycharm update|versionen|aufraeumen|speicher <MB>"
     has claude && echo "  ki claude [projekt]  ki claude fern <projekt>  ki claude anmelden|status|update"
+    has claude-app && echo "  ki claude-app [beenden|update|status]   Claude Desktop (Win+C)"
+    has git-tui && echo "  ki git tui [projekt]        Git im Terminal (lazygit) – im Kerker des Projekts"
+    has git-app && echo "  ki git app|verlauf [projekt]   git gui / gitk – im Kerker des Projekts"
+    has laptop && echo "  ki laptop [helligkeit|laut|deckel|akku …]   ki wlan [verbinden|netze|vergessen]"
     echo "  ki setup projekt | sichern [ordner]   Setup weiterentwickeln (Projekt ki-setup), als Datei sichern"
+    echo "  ki setup installer [ordner] | teilen   Setup für einen anderen Rechner: Datei (USB-Stick) oder Heimnetz"
+    echo "  ki update [quelle]          Neuerungen holen – auch aus ki-setup.sh, Ordner, .bundle oder Adresse"
     cat <<EOF
 
 ${C_B}Tasten${C_0} (Win = Super-Taste – Alt bleibt für PyCharm frei)
@@ -1179,6 +1260,10 @@ ${C_B}Tasten${C_0} (Win = Super-Taste – Alt bleibt für PyCharm frei)
     Win+E nebeneinander/untereinander · Win+W Reiter · Win+R Größe (Pfeile, Enter)
   Zweiter Monitor: Win+O Arbeitsfläche hinüber · Win+Shift+O Fenster hinüber
   Terminal: Strg+Bild↑/↓ Schriftgröße · Strg+Shift+C/V kopieren/einfügen
+EOF
+    has claude-app && echo "  Win+C Claude-App (starten oder nach vorn holen)"
+    has laptop && echo "  Win+N WLAN · Helligkeits-, Lautstärke- und Mikrofon-Tasten des Laptops"
+    cat <<EOF
 
 ${C_B}Ordner${C_0}
   ~/projects/<name>/code   dein Code (im Kerker ~/code)    ~/shared_data   Datensätze, Modelle (nur lesen)

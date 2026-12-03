@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# ki laptop – Akku, Deckel, Helligkeit und Lautstärke (Funktion laptop)
+#
+#   ki laptop                          Übersicht: Akku, Laden, Deckel, Helligkeit, Lautstärke, WLAN
+#   ki laptop helligkeit [+5|-5|60]    Bildschirmhelligkeit in Prozent (ohne Wert: anzeigen)
+#   ki laptop laut [+5|-5|60|aus]      Lautstärke (aus = stumm an/aus)
+#   ki laptop mikro                    Mikrofon stumm an/aus
+#   ki laptop deckel [weiterlaufen|standby]  Zuklappen am Netzteil: weiterlaufen (Training) oder Bereitschaft
+#   ki laptop akku [normal|schonen]    Laden bis 100 % oder nur bis 80 % (schont den Akku, braucht TLP)
+#   ki laptop standby                  Bereitschaft (Deckel auf oder Taste drücken = weiter)
+#
+# Die Tasten für Helligkeit und Lautstärke rufen diese Befehle auf (features/laptop/i3.conf).
+# Nichts davon läuft im Hintergrund.
+set -uo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../.." && pwd)
+SUDO=${SUDO-sudo}
+R=${KI_ROOT:-}
+HELFER="$R/opt/ki/laptop/ki-laptop-root"
+LOGIND="$R/etc/systemd/logind.conf.d/ki-laptop.conf"
+TLPCONF="$R/etc/tlp.d/90-ki-laptop.conf"
+RUN="${XDG_RUNTIME_DIR:-/tmp/ki-$(id -u)}/ki"
+# shellcheck source=core/hardware.sh
+. "$REPO/core/hardware.sh"
+info() { printf '› %s\n' "$*"; }
+die()  { printf '✘ %s\n' "$*" >&2; exit 1; }
+als_root() { if [ -n "$SUDO" ]; then $SUDO -n "$HELFER" "$@"; else "$HELFER" "$@"; fi; }
+
+# Kurz in der Statusleiste zeigen (ki statusbar liest die Datei, i3status zeichnet sofort neu)
+anzeigen() {
+    mkdir -p "$RUN" 2>/dev/null && printf '%s\n' "$1" > "$RUN/laptop-anzeige"
+    pkill -USR1 -x i3status 2>/dev/null
+    return 0
+}
+
+prozent() {   # prozent <wert> <alter wert in %> → neuer Wert 0–100; +5/-5 relativ
+    local p
+    case $1 in
+        +[0-9]*|-[0-9]*) p=$(( $2 + $1 )) ;;
+        *[!0-9]*|"")     die "Wert: Zahl in Prozent, +5 oder -5" ;;
+        *)               p=$1 ;;
+    esac
+    [ "$p" -gt 100 ] && p=100
+    [ "$p" -lt 0 ] && p=0
+    printf '%s\n' "$p"
+}
+
+# ------------------------------------------------------------------ Helligkeit
+backlight() {   # Bildschirmbeleuchtung: firmware vor platform vor raw (Empfehlung des Kernels)
+    local d t r rang=9 best=""
+    for d in "$R"/sys/class/backlight/*; do
+        [ -f "$d/max_brightness" ] || continue
+        t=$(cat "$d/type" 2>/dev/null)
+        case $t in firmware) r=1 ;; platform) r=2 ;; raw) r=3 ;; *) r=4 ;; esac
+        if [ $r -lt $rang ]; then rang=$r; best=$d; fi
+    done
+    [ -n "$best" ] && printf '%s\n' "$best"
+}
+helligkeit() {
+    local b max cur p alt ziel
+    b=$(backlight) || die "Keine regelbare Bildschirmbeleuchtung gefunden (externer Monitor? Dann am Monitor regeln)."
+    max=$(cat "$b/max_brightness"); cur=$(cat "$b/actual_brightness" 2>/dev/null || cat "$b/brightness")
+    [ "$max" -gt 0 ] 2>/dev/null || die "Bildschirmbeleuchtung meldet keinen Bereich."
+    alt=$(( (cur * 100 + max / 2) / max ))
+    if [ -z "${1:-}" ]; then printf 'Helligkeit %s %%\n' "$alt"; return; fi
+    p=$(prozent "$1" "$alt") || exit 1
+    [ "$p" -lt 1 ] && p=1                                   # 0 wäre bei vielen Bildschirmen schwarz
+    ziel=$(( (p * max + 50) / 100 )); [ "$ziel" -lt 1 ] && ziel=1
+    # Bei groben Stufen bewegt sich +5/-5 sonst nicht von der Stelle
+    if [ "$ziel" -eq "$cur" ]; then
+        case $1 in +*) [ "$cur" -lt "$max" ] && ziel=$((cur + 1)) ;; -*) [ "$cur" -gt 1 ] && ziel=$((cur - 1)) ;; esac
+    fi
+    # Über logind: ohne root und ohne Gruppe, für den, der am Bildschirm angemeldet ist
+    if busctl call org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session \
+            SetBrightness ssu backlight "${b##*/}" "$ziel" 2>/dev/null; then :
+    elif [ -w "$b/brightness" ]; then echo "$ziel" > "$b/brightness"
+    else die "Helligkeit ließ sich nicht setzen (geht nur am Laptop-Bildschirm, nicht per SSH)."; fi
+    p=$(( (ziel * 100 + max / 2) / max ))
+    anzeigen "Helligkeit $p %"
+    printf 'Helligkeit %s %%\n' "$p"
+}
+
+# ------------------------------------------------------------------ Ton
+mixer_stand() {   # "60 an" bzw. "60 aus" für einen Regler (Master, Capture)
+    amixer -M get "$1" 2>/dev/null | awk -F'[][]' '/%/ {for (i = 1; i <= NF; i++) { if ($i ~ /%$/) p = $i; if ($i == "on" || $i == "off") s = $i }} END { if (p != "") { sub(/%/, "", p); print p, (s == "off" ? "aus" : "an") } }'
+}
+laut() {
+    local p st alt
+    command -v amixer >/dev/null 2>&1 || die "amixer fehlt (Paket alsa-utils): ki setup reinstall laptop"
+    st=$(mixer_stand Master) || true
+    [ -n "$st" ] || die "Kein Lautstärkeregler gefunden (Soundkarte? aplay -l)."
+    alt=${st% *}
+    case ${1:-} in
+        "")   printf 'Lautstärke %s %%%s\n' "$alt" "$([ "${st#* }" = aus ] && echo ' (stumm)')"; return ;;
+        aus|stumm|mute) amixer -q sset Master toggle ;;
+        *)    p=$(prozent "$1" "$alt") || exit 1
+              amixer -q -M sset Master "${p}%" unmute ;;
+    esac
+    st=$(mixer_stand Master)
+    if [ "${st#* }" = aus ]; then anzeigen "Ton aus"; echo "Ton aus"
+    else anzeigen "Lautstärke ${st% *} %"; printf 'Lautstärke %s %%\n' "${st% *}"; fi
+}
+mikro() {
+    local st
+    command -v amixer >/dev/null 2>&1 || die "amixer fehlt (Paket alsa-utils): ki setup reinstall laptop"
+    amixer -q sset Capture toggle 2>/dev/null || die "Kein Mikrofon-Regler gefunden."
+    st=$(mixer_stand Capture)
+    if [ "${st#* }" = aus ]; then anzeigen "Mikrofon aus"; echo "Mikrofon aus"
+    else anzeigen "Mikrofon an"; echo "Mikrofon an"; fi
+}
+
+# ------------------------------------------------------------------ Deckel, Akku
+deckel_modus() {
+    if grep -qs '^HandleLidSwitchExternalPower=suspend' "$LOGIND"; then echo standby; else echo weiterlaufen; fi
+}
+deckel() {
+    case ${1:-} in
+        "") if [ "$(deckel_modus)" = weiterlaufen ]; then
+                echo "Deckel zu: am Netzteil läuft alles weiter (Training!), im Akkubetrieb Bereitschaft."
+            else echo "Deckel zu: immer Bereitschaft."; fi
+            echo "Ändern: ki laptop deckel weiterlaufen|standby" ;;
+        weiterlaufen|standby)
+            als_root deckel "$1" || die "Ging nicht – ist die Funktion laptop vollständig installiert? (ki setup reinstall laptop)"
+            deckel ;;
+        *) die "Aufruf: ki laptop deckel [weiterlaufen|standby]" ;;
+    esac
+}
+
+akku_modus() { if grep -qs '^STOP_CHARGE_THRESH' "$TLPCONF"; then echo schonen; else echo normal; fi; }
+akku_zeile() {   # "78 % · entlädt · noch ca. 3:20 h"
+    local a k s e en ef pn t z=""
+    a=$(hw_akku) || { echo "kein Akku gefunden"; return 1; }
+    k=$(cat "$a/capacity" 2>/dev/null); s=$(cat "$a/status" 2>/dev/null)
+    # Energie (µWh, µW) oder Ladung (µAh, µA) – je nach Laptop
+    en=$(cat "$a/energy_now" 2>/dev/null || cat "$a/charge_now" 2>/dev/null)
+    ef=$(cat "$a/energy_full" 2>/dev/null || cat "$a/charge_full" 2>/dev/null)
+    pn=$(cat "$a/power_now" 2>/dev/null || cat "$a/current_now" 2>/dev/null)
+    case $s in
+        Discharging) e="entlädt"
+                     [ "${pn:-0}" -gt 0 ] 2>/dev/null && [ -n "$en" ] && t=$(( en * 60 / pn )) && z=" · noch ca. $((t / 60)):$(printf '%02d' $((t % 60))) h" ;;
+        Charging)    e="lädt"
+                     [ "${pn:-0}" -gt 0 ] 2>/dev/null && [ -n "$ef" ] && [ -n "$en" ] && t=$(( (ef - en) * 60 / pn )) &&
+                         [ "$t" -ge 0 ] && z=" · voll in ca. $((t / 60)):$(printf '%02d' $((t % 60))) h" ;;
+        Full)        e="voll, am Netzteil" ;;
+        "Not charging") e="am Netzteil, lädt gerade nicht" ;;
+        *)           e="${s:-?}" ;;
+    esac
+    printf '%s %% · %s%s\n' "${k:-?}" "$e" "$z"
+}
+akku() {
+    local a g
+    case ${1:-} in
+        "") akku_zeile || return 1
+            a=$(hw_akku); g=$(cat "$a/charge_control_end_threshold" 2>/dev/null)
+            if [ "$(akku_modus)" = schonen ]; then echo "Laden: bis 80 % (Akku schonen)${g:+ – eingestellt: $g %}"
+            else echo "Laden: bis 100 %${g:+ (Grenze laut Akku: $g %)}"; fi ;;
+        normal|schonen)
+            command -v tlp >/dev/null 2>&1 || die "Akku schonen braucht TLP: ki setup reinstall laptop (TLP mit Ja beantworten)"
+            als_root akku "$1" || die "Ging nicht."
+            a=$(hw_akku) || true
+            if [ "$1" = schonen ] && [ -n "$a" ] && [ ! -e "$a/charge_control_end_threshold" ]; then
+                info "Dieser Laptop meldet keine einstellbare Ladegrenze – TLP versucht es, wirkt aber evtl. nicht."
+            fi
+            akku ;;
+        *) die "Aufruf: ki laptop akku [normal|schonen]" ;;
+    esac
+}
+
+uebersicht() {
+    local w s
+    printf 'Akku        %s\n' "$(akku_zeile 2>/dev/null || echo 'keiner gefunden')"
+    if command -v tlp >/dev/null 2>&1; then
+        printf 'Laden       %s\n' "$([ "$(akku_modus)" = schonen ] && echo 'bis 80 % (Akku schonen)' || echo 'bis 100 %')"
+    fi
+    printf 'Deckel zu   %s\n' "$([ "$(deckel_modus)" = weiterlaufen ] && echo 'am Netzteil weiterlaufen, im Akkubetrieb Bereitschaft' || echo 'Bereitschaft')"
+    s=$(helligkeit 2>/dev/null) && printf 'Bildschirm  %s\n' "$s"
+    s=$(laut 2>/dev/null) && printf 'Ton         %s\n' "$s"
+    if w=$(hw_wlan); then
+        s=$(iw dev "$w" link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p')
+        printf 'WLAN        %s\n' "${s:+verbunden mit \"$s\"}${s:-nicht verbunden – ki wlan verbinden}"
+    fi
+    printf '\nÄndern: ki laptop deckel|akku|helligkeit|laut … (Hilfe: ki laptop hilfe)\n'
+}
+
+case ${1:-} in
+    ""|status)       uebersicht ;;
+    helligkeit|hell) shift; helligkeit "$@" ;;
+    laut|ton)        shift; laut "$@" ;;
+    mikro|mikrofon)  mikro ;;
+    deckel)          shift; deckel "$@" ;;
+    akku)            shift; akku "$@" ;;
+    standby|bereitschaft) systemctl suspend ;;
+    -h|--help|hilfe) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *)               die "Unbekannt: $1 – ki laptop hilfe" ;;
+esac

@@ -1,5 +1,5 @@
 #!/bin/sh
-# ki statusbar – Statuszeile für i3bar: Jobs (laufend / gerade fertig), GPU, dann i3status.
+# ki statusbar – Statuszeile für i3bar: Jobs (laufend / gerade fertig), Claude, GPU, Akku, dann i3status.
 # Läuft im Takt von i3status (10 s); liest nur Dateien und fragt nvidia-smi einmal ab.
 D=$(dirname "$(dirname "$(readlink -f "$0")")")
 KI_PROJECTS="$HOME/projects"
@@ -24,13 +24,55 @@ jobs() {
     [ "$n" -gt 0 ] && printf 'Jobs %s | ' "$n"
     printf "%s" "$fertig"
 }
-claude() {   # läuft Claude oder die Fernsteuerung? (Funktion claude) – soll beim Training auffallen
+claude() {   # läuft Claude, die Fernsteuerung oder die Claude-App? – soll beim Training auffallen
     for f in "${XDG_RUNTIME_DIR:-/tmp/ki-$(id -u)}"/ki/claude-*; do
         [ -f "$f" ] || continue
         kill -0 "${f##*-}" 2>/dev/null || continue
         read -r p m < "$f"
-        if [ "$m" = fern ]; then printf 'Claude-Fernsteuerung %s | ' "$p"; else printf 'Claude %s | ' "$p"; fi
+        case $m in
+            fern) printf 'Claude-Fernsteuerung %s | ' "$p" ;;
+            app)  printf 'Claude-App | ' ;;
+            *)    printf 'Claude %s | ' "$p" ;;
+        esac
     done
+}
+# Laptop: eingebauter Akku (einmal beim Start gesucht – auf dem PC gibt es keinen, dann kostet es nichts)
+RUN="${XDG_RUNTIME_DIR:-/tmp/ki-$(id -u)}/ki"
+AKKU=""
+for d in "${KI_ROOT:-}"/sys/class/power_supply/*; do
+    [ "$(cat "$d/type" 2>/dev/null)" = Battery ] || continue
+    [ "$(cat "$d/scope" 2>/dev/null)" = Device ] && continue      # Maus, Tastatur
+    AKKU=$d; break
+done
+akku() {   # "Akku 78 %" – fast leer: Warnung (einmal als Fenster), kritisch: Bereitschaft statt Absturz
+    [ -n "$AKKU" ] || return
+    k=$(cat "$AKKU/capacity" 2>/dev/null) || return
+    s=$(cat "$AKKU/status" 2>/dev/null)
+    if [ "$s" != Discharging ]; then
+        rm -f "$RUN/akku-warnung" "$RUN/akku-kritisch"
+        if [ "$s" = Charging ]; then printf 'Akku %s %% lädt | ' "$k"; else printf 'Netzteil | '; fi
+        return
+    fi
+    if [ "$k" -le 10 ] 2>/dev/null; then
+        printf 'Akku %s %% – Netzteil anschließen! | ' "$k"
+        mkdir -p "$RUN"
+        if [ ! -e "$RUN/akku-warnung" ] && command -v i3-nagbar >/dev/null 2>&1; then
+            touch "$RUN/akku-warnung"
+            i3-nagbar -t warning -m "Akku fast leer ($k %) – Netzteil anschließen. Bei 3 % geht der Laptop in Bereitschaft." >/dev/null 2>&1 &
+        fi
+        # Bereitschaft hält alles im Speicher (auch ein Training) – ein leerer Akku würde es verlieren
+        if [ "$k" -le 3 ] && [ ! -e "$RUN/akku-kritisch" ] && [ -f "$HOME/.ki/laptop/.installed" ]; then
+            touch "$RUN/akku-kritisch"
+            systemctl suspend >/dev/null 2>&1 &
+        fi
+        return
+    fi
+    printf 'Akku %s %% | ' "$k"
+}
+kurz() {   # gerade geänderte Helligkeit/Lautstärke (ki laptop) für ein paar Sekunden zeigen
+    f="$RUN/laptop-anzeige"
+    [ -f "$f" ] || return
+    [ $(( $(date +%s) - $(stat -c %Y "$f" 2>/dev/null || echo 0) )) -lt 4 ] && printf '%s | ' "$(cat "$f")"
 }
 gpu() {
     command -v nvidia-smi >/dev/null 2>&1 || return
@@ -40,5 +82,5 @@ gpu() {
 }
 
 i3status -c "$D/i3status.conf" | while IFS= read -r line; do
-    printf '%s%s%s%s\n' "$(jobs)" "$(claude)" "$(gpu)" "$line"
+    printf '%s%s%s%s%s%s\n' "$(kurz)" "$(jobs)" "$(claude)" "$(gpu)" "$(akku)" "$line"
 done

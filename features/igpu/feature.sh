@@ -6,8 +6,14 @@ DEFAULT=0
 NEEDS="oberflaeche"
 PACKAGES=""
 
+feature_passt() { ! hw_laptop; }   # Laptops zeigen das Bild ohnehin über die eingebaute Grafik
+
 feature_install() {
     local slot b d f conn c drv connected=0
+    if hw_laptop; then
+        note "Auf Laptops macht die eingebaute Grafik das Bild schon selbst, die NVIDIA rechnet nur."
+        fail "igpu ist nur für PCs mit Monitor am Mainboard – hier nicht nötig"
+    fi
     slot=$(lspci -D -n -d 8086::0300 2>/dev/null | awk 'NR==1 {print $1}')
     if [ -z "$slot" ]; then
         note "Keine Intel-iGPU sichtbar. Im BIOS (ASRock: Advanced → Chipset Configuration):"

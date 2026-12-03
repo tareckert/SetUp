@@ -132,6 +132,40 @@ for f in $FUNK; do [ -f "$W/benutzt/home/tb/.ki/$f/.installed" ] || nok "$f nich
 [ -d "$W/benutzt/home/tb/.ki/system/.git" ] && pass "Setup per git geholt, Funktionen installiert: $FUNK" || nok "Setup nicht geholt"
 chroot "$W/benutzt" chown -R tb:tb /home/tb
 
+# ---------------------------------------------------------------- 3b. Installer-Datei (Laptop)
+step "3b. Installer-Datei wie auf dem Laptop (ohne git, vom USB-Stick)"
+LFUNK="basis git-tui"
+kopie frisch laptop
+rm -rf "$W/laptop/home/tb/.ki" "$W/stick"; mkdir -p "$W/stick" "$W/laptop/srv/stick"
+if env HOME="$W/stick" "$W/quelle/setup" installer "$W/stick" > "$W/installer.log" 2>&1 &&
+    cp "$W/stick/ki-setup.sh" "$W/laptop/srv/stick/"; then
+    ns "$W/laptop" su tb -c 'bash /srv/stick/ki-setup.sh --vorschau' > "$W/laptop-vorschau.log" 2>&1
+    if grep -q '^Erkannt:' "$W/laptop-vorschau.log"; then
+        pass "Vorschau aus der Installer-Datei (Prüfsumme und Entpacken mit uutils): $(sed -n 's/^Erkannt: //p' "$W/laptop-vorschau.log")"
+    else
+        nok "Vorschau aus der Installer-Datei:"; tail -n 5 "$W/laptop-vorschau.log" | sed 's/^/           /'
+    fi
+    chr "$W/laptop" sh -c 'command -v git' >/dev/null 2>&1 && nok "git ist schon da – der Weg ohne git wird nicht geprüft"
+    ns "$W/laptop" env HOME=/home/tb USER_NAME=tb KI_ALS_ROOT=1 SUDO= bash /srv/stick/ki-setup.sh \
+        --funktionen "$LFUNK" --ja --kein-neustart > "$W/laptop.log" 2>&1
+    n=0; for f in $LFUNK; do [ -f "$W/laptop/home/tb/.ki/$f/.installed" ] && n=$((n + 1)); done
+    if [ "$n" -eq "$(wc -w <<< "$LFUNK")" ] && [ -z "$(chroot "$W/laptop" git -C /home/tb/.ki/system remote 2>&1)" ] &&
+        chroot "$W/laptop" git -C /home/tb/.ki/system log -1 >/dev/null 2>&1; then
+        pass "frischer Rechner aus der Installer-Datei: $LFUNK installiert, Setup mit Verlauf und ohne Server"
+    else
+        nok "Installer-Datei auf frischem Rechner (Log: $W/laptop.log)"; tail -n 8 "$W/laptop.log" | sed 's/^/           /'
+    fi
+    ns "$W/laptop" "${EINRICHTEN[@]}" /home/tb/.ki/system/setup update /srv/stick/ki-setup.sh --yes > "$W/laptop-update.log" 2>&1 &&
+        pass "ki update aus derselben Datei: nichts Neues, Funktionen neu angewendet" || nok "ki update aus der Installer-Datei (Log: $W/laptop-update.log)"
+    rm -rf "$W/laptop/srv/stick"
+    chroot "$W/laptop" chown -R tb:tb /home/tb
+    ns "$W/laptop" "${EINRICHTEN[@]}" /home/tb/.ki/system/setup remove-all --yes > "$W/laptop-remove.log" 2>&1 || nok "remove-all (Laptop) meldet Fehler"
+    vergleich laptop "Laptop: nach remove-all identisch mit der frischen Installation (auch git und lazygit)"
+else
+    nok "Installer-Datei bauen (Log: $W/installer.log)"
+fi
+rm -rf --one-file-system "$W/laptop" "$W/stick"
+
 # ---------------------------------------------------------------- 4. remove-all
 step "4. setup remove-all → wie frisch installiert"
 kopie benutzt entfernt

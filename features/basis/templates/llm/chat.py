@@ -1,4 +1,4 @@
-"""Chat mit einem Sprachmodell – läuft lokal auf der RTX 2060 (fp16, 1–3 GB VRAM).
+"""Chat mit einem Sprachmodell – läuft lokal auf der GPU (fp16, 1–3 GB VRAM), ohne GPU auf der CPU.
 
 Starten:        python chat.py          (oder in PyCharm mit dem grünen ▶ – Eingabe unten in "Run")
 Anderes Modell: python chat.py --modell Qwen/Qwen2.5-1.5B-Instruct

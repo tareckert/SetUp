@@ -1,0 +1,15 @@
+# lazygit der KI-Workstation (Funktion git-tui) – gilt in allen Projekten, eigene Einstellungen hier ergänzen.
+# Alle Möglichkeiten: https://github.com/jesseduffield/lazygit/blob/master/docs/Config.md
+# Hilfe in lazygit: ? – beenden: q
+update:
+  method: never              # keine Update-Prüfung (Updates kommen mit Ubuntu)
+disableStartupPopups: true
+gui:
+  showRandomTip: false
+  nerdFontsVersion: ""       # keine Sonderzeichen-Schrift nötig
+  showCommandLog: false
+git:
+  autoFetch: false           # nichts im Hintergrund abrufen – Abrufen mit f, Hochladen mit P
+os:
+  editPreset: nano
+notARepository: quit

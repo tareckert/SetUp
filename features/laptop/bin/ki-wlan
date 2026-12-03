@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# ki wlan – WLAN ohne Desktop: suchen, verbinden, Netze merken und vergessen (Funktion laptop)
+#
+#   ki wlan                   Status: mit welchem Netz verbunden, welche Adresse
+#   ki wlan suchen            Netze in Reichweite
+#   ki wlan verbinden [netz]  Netz wählen, Passwort eingeben, verbinden – wird gemerkt
+#   ki wlan netze             gespeicherte Netze
+#   ki wlan vergessen [netz]  gespeichertes Netz löschen
+#   ki wlan dialog            alles als Auswahl (Win+N, Menü → Einstellungen → WLAN)
+#
+# Gespeichert wird in /etc/netplan/60-ki-laptop.yaml (nur für root lesbar). netplan führt das mit dem
+# zusammen, was der Ubuntu-Installer eingerichtet hat; verbunden wird automatisch mit einem bekannten
+# Netz in Reichweite. Dafür läuft nichts zusätzlich im Hintergrund.
+set -uo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../.." && pwd)
+SUDO=${SUDO-sudo}
+HELFER="${KI_ROOT:-}/opt/ki/laptop/ki-laptop-root"
+# shellcheck source=core/hardware.sh
+. "$REPO/core/hardware.sh"
+# shellcheck source=core/ui.sh
+. "$REPO/core/ui.sh"
+die()  { printf '✘ %s\n' "$*" >&2; exit 1; }
+info() { printf '› %s\n' "$*"; }
+als_root() { if [ -n "$SUDO" ]; then $SUDO -n "$HELFER" "$@"; else "$HELFER" "$@"; fi; }
+
+IF=$(hw_wlan) || die "Kein WLAN-Adapter gefunden. (Treiber oder Firmware fehlt? lspci -k; ki doctor)"
+
+verbunden() { iw dev "$IF" link 2>/dev/null | sed -n 's/^[[:space:]]*SSID: //p'; }
+adresse()   { ip -4 -o addr show dev "$IF" 2>/dev/null | awk '{print $4; exit}'; }
+status() {
+    local ssid ip
+    ssid=$(verbunden); ip=$(adresse)
+    if [ -n "$ssid" ]; then info "WLAN $IF: verbunden mit \"$ssid\"${ip:+ – Adresse ${ip%/*}}"
+    else info "WLAN $IF: nicht verbunden – verbinden: ki wlan verbinden"; fi
+    [ -n "$ssid" ]
+}
+
+einschalten() {   # per Taste ausgeschaltet (rfkill)? Ein Schalter am Gerät lässt sich nicht übergehen
+    local r weich=0
+    for r in "${KI_ROOT:-}"/sys/class/rfkill/*; do
+        [ "$(cat "$r/type" 2>/dev/null)" = wlan ] || continue
+        if [ "$(cat "$r/hard" 2>/dev/null)" = 1 ]; then
+            die "WLAN ist am Laptop ausgeschaltet (Schalter oder Fn-Taste mit Funk-Symbol) – einschalten und erneut versuchen."
+        fi
+        [ "$(cat "$r/soft" 2>/dev/null)" = 1 ] && weich=1
+    done
+    if [ $weich = 1 ]; then
+        info "WLAN war ausgeschaltet – schalte es ein …"
+        als_root wlan-an || die "Einschalten ging nicht"
+        sleep 1
+    fi
+}
+
+suchen() {   # Netze in Reichweite: "netz<TAB>stärke in %<TAB>ja|nein (gesichert)", stärkste zuerst
+    local roh
+    einschalten
+    roh=$(als_root wlan-suchen "$IF") || die "Suche fehlgeschlagen – nochmal versuchen (ki wlan suchen)."
+    awk '
+        function aus() { if (ssid != "" && (!(ssid in st) || sig > st[ssid])) { st[ssid] = sig; zu[ssid] = sec } }
+        /^BSS / { aus(); ssid = ""; sig = -100; sec = "nein" }
+        /^[[:space:]]*signal:/ { sig = $2 + 0 }
+        /^[[:space:]]*SSID: / { sub(/^[[:space:]]*SSID: /, ""); ssid = $0 }
+        /^[[:space:]]*(RSN|WPA):/ { sec = "ja" }
+        END { aus(); for (s in st) { q = 2 * (st[s] + 100); if (q > 100) q = 100; if (q < 0) q = 0
+              printf "%s\t%d\t%s\n", s, q, zu[s] } }' <<< "$roh" | sort -t$'\t' -k2,2nr
+}
+
+zeile() { printf '%-32s %3s %%  %s' "$1" "$2" "$([ "$3" = ja ] && echo gesichert || echo offen)"; }
+
+verbinden() {
+    local ssid=${1:-} zeilen=() z n q s pw="" offen=0 i
+    if [ -z "$ssid" ]; then
+        info "Suche Netze …" >&2
+        while IFS=$'\t' read -r n q s; do zeilen+=("$(zeile "$n" "$q" "$s")"); done < <(suchen)
+        [ ${#zeilen[@]} -gt 0 ] || die "Kein Netz in Reichweite gefunden."
+        z=$(ui_choose "Mit welchem WLAN verbinden?" "${zeilen[@]}") || exit 0
+        ssid=$(sed -E 's/ +[0-9]+ %  (gesichert|offen)$//' <<< "$z")
+        [[ $z == *offen ]] && offen=1
+    fi
+    if [ $offen = 0 ]; then
+        pw=$(ui_password "Passwort für \"$ssid\" (leer = offenes Netz)") || exit 0
+    fi
+    printf '%s\n' "$pw" | als_root wlan-setzen "$IF" "$ssid" || die "Nicht gespeichert."
+    info "Gespeichert – verbinde mit \"$ssid\" …"
+    for i in $(seq 30); do
+        [ "$(verbunden)" = "$ssid" ] && [ -n "$(adresse)" ] && break
+        sleep 1
+    done
+    if status; then info "Fertig – das Netz wird gemerkt und künftig automatisch verbunden."
+    else
+        printf '  Noch keine Verbindung nach %s s. Passwort falsch oder Netz zu schwach? Nochmal: ki wlan verbinden\n' "$i"
+        return 1
+    fi
+}
+
+netze() {
+    local l
+    l=$(als_root wlan-liste) || die "Liste nicht lesbar."
+    [ -n "$l" ] || { echo "Noch keine Netze gespeichert – ki wlan verbinden"; return 0; }
+    awk -F'\t' '{ printf "%s%s\n", $1, ($2 == "ubuntu" ? "   (vom Ubuntu-Installer)" : "") }' <<< "$l"
+}
+
+vergessen() {
+    local ssid=${1:-} eigene=()
+    if [ -z "$ssid" ]; then
+        mapfile -t eigene < <(als_root wlan-liste | awk -F'\t' '$2 == "ki" {print $1}')
+        [ ${#eigene[@]} -gt 0 ] || die "Keine hier gespeicherten Netze (die vom Ubuntu-Installer bleiben: /etc/netplan)."
+        ssid=$(ui_choose "Welches Netz vergessen?" "${eigene[@]}") || exit 0
+    fi
+    als_root wlan-vergessen "$ssid" || exit 1
+    info "\"$ssid\" vergessen."
+}
+
+dialog() {
+    local c
+    while :; do
+        clear_screen
+        ui_box "WLAN ($IF)"
+        status >&2
+        printf '\n' >&2
+        c=$(ui_choose "" "Mit einem Netz verbinden" "Gespeicherte Netze" "Netz vergessen" "Schließen") || return 0
+        case $c in
+            Mit*)  ( verbinden ); pause ;;
+            Gesp*) ( netze ) >&2; pause ;;
+            Netz*) ( vergessen ); pause ;;
+            *)     return 0 ;;
+        esac
+    done
+}
+
+case ${1:-status} in
+    status)          status; exit 0 ;;
+    suchen|scan)     suchen | while IFS=$'\t' read -r n q s; do zeile "$n" "$q" "$s"; echo; done ;;
+    verbinden)       shift; verbinden "$@" ;;
+    netze|liste)     netze ;;
+    vergessen)       shift; vergessen "$@" ;;
+    dialog)          dialog ;;
+    -h|--help|hilfe) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *)               die "Unbekannt: $1 – ki wlan hilfe" ;;
+esac

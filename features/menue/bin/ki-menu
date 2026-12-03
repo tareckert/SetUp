@@ -25,6 +25,15 @@ load_state() {
     done < <("$KI" _state 2>/dev/null)
 }
 has() { [[ $S_FEATURES == *" $1 "* ]]; }
+AKKU=""
+for d in /sys/class/power_supply/*; do   # Laptop: eingebauter Akku (Maus, Tastatur zählen nicht)
+    [ "$(cat "$d/type" 2>/dev/null)" = Battery ] && [ "$(cat "$d/scope" 2>/dev/null)" != Device ] && { AKKU=$d; break; }
+done
+akku() {   # "   Akku 78 %" (lädt: "Akku 78 % ↑") – nur auf Laptops
+    [ -n "$AKKU" ] || return 0
+    printf '   Akku %s %%' "$(cat "$AKKU/capacity" 2>/dev/null)"
+    [ "$(cat "$AKKU/status" 2>/dev/null)" = Discharging ] || printf ' ↑'
+}
 i3ws() { [ $GUI = 1 ] && i3-msg -q workspace "$1" >/dev/null 2>&1; return 0; }
 can_ide() { [ $GUI = 1 ] && has pycharm; }
 
@@ -35,7 +44,7 @@ draw_header() {
     gpu=$(nvidia-smi --query-gpu=memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>/dev/null |
           awk -F', *' 'NR==1 {printf "GPU %.1f/%.0f G %s°C", $1/1024, $2/1024, $3}')
     disk=$(df -h --output=avail / 2>/dev/null | awk 'NR==2 {print "SSD " $1 " frei"}')
-    l2="$ram   ${gpu:+$gpu   }$disk"
+    l2="$ram   ${gpu:+$gpu   }$disk$(akku)"
     [ -n "$S_IDE" ] && l3+="PyCharm: ${S_IDE//,/, }   "
     [ "${S_JOBS:-0}" -gt 0 ] && l3+="Jobs aktiv: $S_JOBS   "
     [ -n "$S_CLAUDE" ] && l3+="Claude: $S_CLAUDE   "
@@ -251,6 +260,8 @@ project_actions() {   # $1 Projekt
         items+=("Terminal im Projekt")
         has dateien && items+=("Im Dateimanager öffnen")
         has claude && items+=("Claude in diesem Projekt" "Claude-Fernsteuerung für dieses Projekt")
+        has git-tui && items+=("Git: Änderungen, Commits, Verlauf (lazygit)")
+        has git-app && [ $GUI = 1 ] && items+=("Git-Fenster: Änderungen und Commit (git gui)" "Git-Verlauf (gitk)")
         items+=("Tests ausführen" "Pakete installieren …" "Job-Logs")
         can_ide && items+=("PyCharm-Log")
         items+=("Cache leeren …" "Umbenennen" "Löschen" "Zurück")
@@ -264,6 +275,10 @@ project_actions() {   # $1 Projekt
             "Auf aktuelles"*) clear_screen; "$KI" umstellen "$p"; pause ;;
             "Claude in"*)  "$KI" claude "$p" || pause ;;
             Claude-Fern*)  "$KI" claude fern "$p" || pause ;;
+            "Git: "*)      if has_win; then "$KI" fenster --titel "Git $p" -- "$KI" git tui "$p"
+                           else "$KI" git tui "$p" || pause; fi ;;
+            Git-Fenster*)  "$KI" git app "$p" >/dev/null || pause ;;
+            Git-Verlauf*)  "$KI" git verlauf "$p" >/dev/null || pause ;;
             Tests*)        run_window "Tests $p" sh -c "'$KI' test '$p'; printf '\nFertig – Enter schließt.'; read -r _" ;;
             Pakete*)       install_packages "$p" ;;
             Job-Logs)      if [ -n "$("$KI" jobs "$p" 2>/dev/null)" ]; then show_log "$p"
@@ -317,15 +332,24 @@ manage_menu() {
     done
 }
 
-claude_menu() {   # Claude Code: im Projekt, Fernsteuerung, Setup weiterentwickeln, Anmeldung
-    local c p
+claude_menu() {   # Claude Code: im Projekt, Fernsteuerung, Setup weiterentwickeln, Anmeldung – und die App
+    local c p items
     while :; do
         draw_header
-        c=$(ui_choose "Claude Code – läuft nur, solange sein Fenster offen ist" \
-            "Claude in einem Projekt" "Fernsteuerung für ein Projekt (Claude-App, claude.ai)" \
-            "Setup weiterentwickeln (Projekt ki-setup)" "Anmelden (per Handy, ohne Browser)" "Status" \
-            "Claude aktualisieren" "Zurück") || return
+        items=()
+        has claude-app && [ $GUI = 1 ] && items+=("Claude-App öffnen (Win+C)")
+        has claude && items+=("Claude in einem Projekt" "Fernsteuerung für ein Projekt (Claude-App, claude.ai)"
+                              "Setup weiterentwickeln (Projekt ki-setup)" "Anmelden (per Handy, ohne Browser)" "Status"
+                              "Claude aktualisieren")
+        has claude-app && items+=("Claude-App aktualisieren" "Claude-App beenden")
+        has claude || items+=("Claude im Terminal dazunehmen (ki setup install claude)")
+        items+=("Zurück")
+        c=$(ui_choose "Claude – läuft nur, solange sein Fenster offen ist" "${items[@]}") || return
         case $c in
+            "Claude-App ö"*) "$KI" claude-app >/dev/null || pause ;;
+            "Claude-App a"*) clear_screen; "$KI" claude-app update; pause ;;
+            "Claude-App b"*) clear_screen; "$KI" claude-app beenden; pause ;;
+            "Claude im T"*)  clear_screen; "$KI" setup install claude; pause ;;
             "Claude in"*)  p=$(pick_project "Claude in welchem Projekt?") && { "$KI" claude "$p" || pause; } ;;
             Fern*)         p=$(pick_project "Fernsteuerung für welches Projekt?") && { "$KI" claude fern "$p" || pause; } ;;
             Setup*)        [ -d "$S_PROJECTS/ki-setup/code/.git" ] || { clear_screen; "$KI" setup projekt; pause; }
@@ -350,10 +374,14 @@ files_menu() {
     while :; do
         draw_header
         c=$(ui_choose "Dateien & USB" "Dateimanager öffnen" "USB-Stick einbinden / auswerfen" \
-            "Setup sichern (eine Datei, z. B. auf den USB-Stick)" "Zurück") || return
+            "Setup sichern (eine Datei, z. B. auf den USB-Stick)" \
+            "Setup für einen anderen Rechner: Installer-Datei (USB-Stick)" \
+            "Setup für einen anderen Rechner: im Heimnetz anbieten" "Zurück") || return
         case $c in
             Dateimanager*) run_files ;;
             "Setup s"*)    clear_screen; "$KI" setup sichern; pause ;;
+            *Installer*)   clear_screen; "$KI" setup installer; pause ;;
+            *Heimnetz*)    clear_screen; printf 'Beenden mit Strg+C.\n' >&2; "$KI" setup teilen; pause ;;
             USB*)          "$KI" usb ;;
             *)             return ;;
         esac
@@ -376,7 +404,8 @@ system_menu() {
     local c items
     while :; do
         draw_header
-        items=("Status" "Diagnose und Dateileichen-Suche" "System aktualisieren (apt)" "Setup aktualisieren (Git)")
+        items=("Status" "Diagnose und Dateileichen-Suche" "System aktualisieren (apt)" "Setup aktualisieren"
+               "Setup aktualisieren aus Datei oder Heimnetz …")
         has pycharm && items+=("PyCharm aktualisieren")
         items+=("Host-Terminal (sudo, apt)" "Neu starten" "Zurück")
         c=$(ui_choose "System" "${items[@]}") || return
@@ -384,6 +413,11 @@ system_menu() {
             Status)        clear_screen; "$KI" status; pause ;;
             Diagnose*)     clear_screen; "$KI" doctor; pause ;;
             "System a"*)   system_update ;;
+            "Setup aktualisieren aus"*)
+                           p=$(ui_input "Installer-Datei, Ordner, .bundle oder Adresse (ki setup teilen am anderen Rechner)" \
+                               "/media/ki/STICK/ki-setup.sh oder http://192.168.1.10:8765/…") || continue
+                           [ -n "$p" ] || continue
+                           clear_screen; "$KI" update "$p"; pause ;;
             "Setup a"*)    clear_screen; "$KI" update; pause ;;
             PyCharm*)      clear_screen; "$KI" pycharm update; pause ;;
             Host*)         if has_win; then "$KI" fenster --titel Host-Terminal
@@ -419,7 +453,15 @@ power_off() {
     local warn=""
     [ -n "$S_IDE" ] && warn="PyCharm ist noch offen. "
     [ "${S_JOBS:-0}" -gt 0 ] && warn+="$S_JOBS Job(s) laufen noch. "
-    ui_confirm "${warn}Rechner ausschalten?" no || return
+    if [ -n "$AKKU" ]; then
+        case $(ui_choose "${warn}Laptop …" "Bereitschaft (wie Deckel zu – Jobs pausieren)" "Ausschalten" "Zurück") in
+            Bereitschaft*) systemctl suspend 2>/dev/null || sudo -n systemctl suspend; return ;;
+            Ausschalten)   ;;
+            *)             return ;;
+        esac
+    else
+        ui_confirm "${warn}Rechner ausschalten?" no || return
+    fi
     sudo -n systemctl poweroff 2>/dev/null || systemctl poweroff
 }
 
@@ -436,7 +478,7 @@ main_menu() {
         can_ide && items+=("Projekt öffnen")
         items+=("Neues Projekt" "Terminal im Projekt" "Training & Jobs" "Projekte verwalten")
         has dateien && items+=("Dateien & USB")
-        has claude && items+=("Claude")
+        if has claude || has claude-app; then items+=("Claude"); fi
         items+=("Einstellungen" "System" "Hilfe & Erste Schritte" "Ausschalten")
         if can_ide; then ui_hint "↑↓ Enter wählen · Esc zurück · Win+2 PyCharm · Win+T Terminal · Win+D Dateien"
         elif [ $GUI = 1 ]; then ui_hint "↑↓ Enter wählen · Esc zurück · Win+T Terminal · Win+D Dateien"

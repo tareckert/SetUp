@@ -1,0 +1,113 @@
+#!/bin/sh
+# /opt/ki/laptop/ki-laptop-root – Root-Helfer der Funktion laptop (per sudo ohne Passwort freigegeben)
+#
+#   deckel weiterlaufen|standby       Zuklappen am Netzteil: weiterlaufen (Training!) oder Bereitschaft
+#   akku normal|schonen               Laden bis 100 % oder nur bis 80 % (über TLP, wenn der Laptop es kann)
+#   wlan-an                           WLAN einschalten, wenn es per Taste ausgeschaltet wurde (rfkill)
+#   wlan-suchen <schnittstelle>       Netze in Reichweite (Rohausgabe von iw)
+#   wlan-setzen <schnittstelle> <netz>  Netz speichern und verbinden – Passwort von der Standardeingabe
+#   wlan-vergessen <netz>             gespeichertes Netz löschen
+#   wlan-liste                        gespeicherte Netze
+#   text-deckel|text-akku <modus>     nur den Dateiinhalt ausgeben (für die Installation, ohne root)
+#
+# Gehört root und prüft jedes Argument – sonst könnte jedes Programm des Nutzers darüber root werden.
+set -u
+R=${KI_ROOT:-}
+[ -n "${SUDO_USER:-}" ] && R=""               # über sudo nie ein Schein-System
+D=$(dirname "$(readlink -f "$0")")
+LOGIND="$R/etc/systemd/logind.conf.d/ki-laptop.conf"
+TLPCONF="$R/etc/tlp.d/90-ki-laptop.conf"
+
+fehler() { printf 'ki-laptop-root: %s\n' "$*" >&2; exit 1; }
+
+text_deckel() {   # $1 weiterlaufen|standby
+    case $1 in weiterlaufen) ac=ignore ;; standby) ac=suspend ;; *) fehler "Modus: weiterlaufen oder standby" ;; esac
+    cat <<EOF
+# KI-Workstation (Funktion laptop) – ändern: ki laptop deckel weiterlaufen|standby
+# Zugeklappt im Akkubetrieb: Bereitschaft. Am Netzteil: $1 (ein Training läuft dann weiter).
+# Ein-/Aus-Taste: Bereitschaft statt sofort ausschalten – ein Fehlgriff beendet kein Training.
+[Login]
+HandleLidSwitch=suspend
+HandleLidSwitchExternalPower=$ac
+HandleLidSwitchDocked=ignore
+HandlePowerKey=suspend
+EOF
+}
+
+text_akku() {   # $1 normal|schonen – Ladegrenzen für TLP (alle Akkus; ohne Grenzen lädt er voll)
+    case $1 in normal|schonen) ;; *) fehler "Modus: normal oder schonen" ;; esac
+    printf '# KI-Workstation (Funktion laptop) – ändern: ki laptop akku normal|schonen\n'
+    if [ "$1" = schonen ]; then
+        printf '# Akku schonen: erst unter 75 %% laden, bei 80 %% aufhören (verlängert die Lebensdauer)\n'
+        for b in BAT0 BAT1; do printf 'START_CHARGE_THRESH_%s=75\nSTOP_CHARGE_THRESH_%s=80\n' "$b" "$b"; done
+    else
+        printf '# Normal: voll laden (keine Ladegrenze)\n'
+    fi
+}
+
+schreiben() {   # schreiben <datei> – Inhalt von stdin, atomar
+    mkdir -p "${1%/*}" && cat > "$1.neu" && chmod 644 "$1.neu" && mv "$1.neu" "$1"
+}
+
+schnittstelle() {   # prüft den Namen einer WLAN-Schnittstelle
+    case $1 in ""|-*|*[!A-Za-z0-9_.-]*) fehler "Ungültige Schnittstelle: $1" ;; esac
+    [ ${#1} -le 15 ] || fehler "Ungültige Schnittstelle: $1"
+    [ -e "$R/sys/class/net/$1/wireless" ] || [ -e "$R/sys/class/net/$1/phy80211" ] || fehler "$1 ist kein WLAN-Adapter"
+}
+
+netz_anwenden() {   # netplan übernimmt die Datei; Warnungen über fremde Dateien interessieren hier nicht
+    aus=$(netplan apply 2>&1); rc=$?
+    printf '%s\n' "$aus" | grep -v -i -e warning -e 'too open' -e '^$' >&2
+    return $rc
+}
+
+[ "$(id -u)" -eq 0 ] || [ -n "$R" ] || case ${1:-} in text-*) ;; *) fehler "braucht root (sudo)" ;; esac
+
+case ${1:-} in
+    text-deckel) text_deckel "${2:-}" ;;
+    text-akku)   text_akku "${2:-}" ;;
+    deckel)
+        [ $# -eq 2 ] || fehler "Aufruf: deckel weiterlaufen|standby"
+        text_deckel "$2" > /dev/null || exit 1
+        text_deckel "$2" | schreiben "$LOGIND" || fehler "kann $LOGIND nicht schreiben"
+        systemctl reload systemd-logind 2>/dev/null || systemctl kill -s HUP systemd-logind 2>/dev/null
+        exit 0 ;;
+    akku)
+        [ $# -eq 2 ] || fehler "Aufruf: akku normal|schonen"
+        command -v tlp >/dev/null 2>&1 || fehler "TLP ist nicht installiert"
+        text_akku "$2" > /dev/null || exit 1
+        text_akku "$2" | schreiben "$TLPCONF" || fehler "kann $TLPCONF nicht schreiben"
+        if [ "$2" = schonen ]; then tlp start >/dev/null 2>&1
+        else
+            # Ohne Grenzen in der Konfiguration lässt TLP die alten stehen – zurück auf Werkseinstellung
+            for b in BAT0 BAT1; do [ -d "$R/sys/class/power_supply/$b" ] && tlp setcharge 0 100 "$b" >/dev/null 2>&1; done
+            tlp start >/dev/null 2>&1
+        fi
+        exit 0 ;;
+    wlan-an)
+        for r in "$R"/sys/class/rfkill/*; do
+            [ "$(cat "$r/type" 2>/dev/null)" = wlan ] || continue
+            [ "$(cat "$r/soft" 2>/dev/null)" = 1 ] && echo 0 > "$r/soft"
+        done
+        exit 0 ;;
+    wlan-suchen)
+        [ $# -eq 2 ] || fehler "Aufruf: wlan-suchen <schnittstelle>"
+        schnittstelle "$2"
+        ip link set "$2" up 2>/dev/null
+        # Sucht wpa_supplicant gerade selbst, meldet iw "busy" – kurz warten und noch einmal
+        iw dev "$2" scan 2>/dev/null && exit 0
+        sleep 2; iw dev "$2" scan 2>/dev/null && exit 0
+        sleep 3; exec iw dev "$2" scan ;;
+    wlan-setzen)
+        [ $# -eq 3 ] || fehler "Aufruf: wlan-setzen <schnittstelle> <netz>"
+        schnittstelle "$2"
+        KI_ROOT=$R "$D/ki-netz" setzen "$2" "$3" || exit 1
+        netz_anwenden ;;
+    wlan-vergessen)
+        [ $# -eq 2 ] || fehler "Aufruf: wlan-vergessen <netz>"
+        KI_ROOT=$R "$D/ki-netz" vergessen "$2" || exit 1
+        netz_anwenden ;;
+    wlan-liste)
+        exec env KI_ROOT="$R" "$D/ki-netz" liste ;;
+    *)  sed -n '3,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac

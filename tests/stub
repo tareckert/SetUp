@@ -42,7 +42,8 @@ case $name in
         esac ;;
     dpkg-query)
         last=${!#}
-        if [[ $last == -f=* ]]; then                         # alle installierten Pakete
+        if [[ $* == *'${Version}'* ]]; then has installed "$last" && printf '1.0-test'
+        elif [[ $last == -f=* ]]; then                       # alle installierten Pakete
             while read -r p; do [ -n "$p" ] && echo "installed $p"; done < "$S/installed"
         elif [[ $* == *db:Status-Status* ]]; then has installed "$last" && printf 'installed'
         elif [ "${1:-}" = -S ]; then exit 1                  # gehört keinem Paket
@@ -65,10 +66,18 @@ case $name in
     nvidia-smi)
         case "$*" in
             *-L*) echo "GPU 0: NVIDIA GeForce RTX 2060 (UUID: test)" ;;
+            *memory.total*) echo "6144" ;;
+            *compute_cap*)  echo "7.5" ;;
             *) echo "NVIDIA GeForce RTX 2060, 595.91.07, Enabled, Disabled, 5" ;;
         esac ;;
     i3status) echo 'CPU 01% | RAM 1.0 GiB/15.6 GiB' ;;
-    lspci) echo "0000:00:02.0 0300: 8086:5912 (rev 04)" ;;
+    lspci) [[ $* == *10de* ]] || echo "0000:00:02.0 0300: 8086:5912 (rev 04)" ;;   # Intel-Grafik, keine NVIDIA
+    netplan) [ "${1:-}" = get ] && cat "$S/netplan-${!#}" 2>/dev/null ;;   # get <schlüssel>: Fixture, sonst leer
+    busctl|amixer|tlp|iw|rfkill) [ "$name" = amixer ] && [[ $* == *get* ]] && echo "  Mono: Playback 40 [40%] [on]" ;;
+    lazygit) echo "commit=, build date=, build source=, version=0.0-test, os=linux, arch=amd64, git version=2.53.0" ;;
+    xrandr) echo "eDP-1 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 344mm x 194mm" ;;
+    dbus-run-session) [ "${1:-}" = -- ] && shift; export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/stub-bus; exec "$@" ;;
+    gnome-keyring-daemon) cat >/dev/null; echo "GNOME_KEYRING_CONTROL=/nonexistent/stub" ;;
     i3-msg)
         case "$*" in
             *get_workspaces*) cat "$S/i3_workspaces" 2>/dev/null || echo '[{"name":"1:Menü","focused":true}]' ;;
@@ -76,7 +85,7 @@ case $name in
         esac ;;
     visudo|sysctl|apparmor_parser|mkswap|ubuntu-drivers|gpg|timedatectl|urxvt) exit 0 ;;
     curl)
-        out="" url=""
+        orig=("$@") out="" url=""
         while [ $# -gt 0 ]; do
             case $1 in -o) out=$2; shift ;; -*) ;; *) url=$1 ;; esac
             shift
@@ -103,6 +112,10 @@ case $name in
                 cp "$fix/pc.tgz" "$out" ;;
             *pycharm-2099.1.tar.gz.sha256)
                 sha256sum "$fix/pc.tgz" | cut -d' ' -f1 ;;
+            *downloads.claude.ai/claude-desktop/key.asc)   # Schlüssel-Attrappe (Fingerabdruck: tests/run.sh)
+                cp "$fix/claude-key.asc" "$out" ;;
+            http://127.0.0.1:*)   # Heimnetz-Angebot im Test (./setup teilen): echtes curl, ohne Proxy
+                exec env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY /usr/bin/curl "${orig[@]}" ;;
             *) exit 22 ;;
         esac ;;
     *) echo "stub: unbekannt: $name" >&2; exit 1 ;;

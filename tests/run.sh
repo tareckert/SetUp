@@ -9,6 +9,9 @@
 #      schließen, zurück zum Menü – falls Xvfb, i3 und urxvt installiert sind
 #   5. alles entfernen und mit dem Ausgangszustand vergleichen
 set -uo pipefail
+# Wie auf dem echten System: Python puffert Ausgaben in Pipes (manche Umgebungen schalten das ab –
+# dann blieben Pufferfehler unentdeckt, die auf dem Rechner Tests hängen lassen)
+unset PYTHONUNBUFFERED
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 KI="$REPO/features/basis/bin/ki"
 FAIL=0
@@ -19,23 +22,34 @@ expect() { if [ "$2" = "$3" ]; then pass "$1"; else nok "$1: erwartet '$3', beko
 
 cd "$REPO" || exit 1
 echo "1. Statische Prüfungen"
-BASH_FILES=(setup install.sh zuruecksetzen core/lib.sh core/ui.sh features/*/feature.sh features/basis/bin/ki
+BASH_FILES=(setup install.sh zuruecksetzen core/lib.sh core/ui.sh core/hardware.sh core/installer-kopf.sh
+            features/*/feature.sh features/basis/bin/ki
             features/menue/bin/ki-menu features/menue/bin/ki-einstellungen features/dateien/bin/ki-usb
-            features/pycharm/bin/ki-pycharm features/oberflaeche/bin/ki-fenster tests/run.sh tests/stub tests/system.sh)
+            features/pycharm/bin/ki-pycharm features/oberflaeche/bin/ki-fenster features/laptop/bin/ki-laptop
+            features/laptop/bin/ki-wlan features/claude-app/bin/ki-claude-app tests/run.sh tests/stub tests/system.sh)
 SH_FILES=(features/basis/login.sh features/oberflaeche/start.sh features/oberflaeche/xinitrc
           features/oberflaeche/bin/ki-start features/oberflaeche/bin/ki-anzeige features/oberflaeche/bin/ki-statusbar
           features/dateien/bin/ki-dateien features/monitor/bin/ki-top features/menue/ki-power
-          features/oberflaeche/bin/ki-menuschleife)
+          features/oberflaeche/bin/ki-menuschleife features/laptop/ki-laptop-root)
 for f in "${BASH_FILES[@]}"; do check "bash -n $f" bash -n "$f"; done
 for f in "${SH_FILES[@]}"; do check "sh -n $f" sh -n "$f"; done
 if command -v shellcheck >/dev/null 2>&1; then
     check "shellcheck (bash)" env LC_ALL=C.UTF-8 shellcheck -x -s bash "${BASH_FILES[@]}"
     check "shellcheck (sh)" env LC_ALL=C.UTF-8 shellcheck -s sh "${SH_FILES[@]}"
 else echo "  –      shellcheck nicht installiert"; fi
-check "Python (ki-mount, Vorlagen)" python3 -c 'import ast, sys; [ast.parse(open(f).read()) for f in sys.argv[1:]]' \
-    features/dateien/ki-mount features/basis/templates/*/*.py
+check "Python (ki-mount, ki-netz, teilen, Schlüsselprüfung, Vorlagen)" python3 -c 'import ast, sys; [ast.parse(open(f).read()) for f in sys.argv[1:]]' \
+    features/dateien/ki-mount features/laptop/ki-netz core/teilen.py core/pgp-fingerabdruck features/basis/templates/*/*.py
+for f in features/*/bin/* features/laptop/ki-netz features/laptop/ki-laptop-root core/pgp-fingerabdruck core/teilen.py; do
+    [ -x "$f" ] || [[ $f == *teilen.py ]] || nok "$f ist nicht ausführbar"
+done
+if [ -f /usr/share/keyrings/ubuntu-archive-keyring.gpg ]; then   # echter Schlüssel: Fingerabdruck wie gpg
+    check "Schlüsselprüfung (Ubuntu-Archivschlüssel 2018)" bash -c "core/pgp-fingerabdruck /usr/share/keyrings/ubuntu-archive-keyring.gpg | grep -qx F6ECB3762474EDA9D21B7022871920D1991BC93C"
+fi
 if command -v i3 >/dev/null 2>&1; then
     check "i3-Konfiguration gültig" env HOME=/nonexistent i3 -C -c features/oberflaeche/i3.conf
+    h=$(mktemp -d); for f in laptop claude-app; do mkdir -p "$h/.ki/$f"; ln -s "$REPO/features/$f/i3.conf" "$h/.ki/$f/i3.conf"; done
+    check "i3-Konfiguration mit Laptop- und Claude-App-Tasten gültig" env HOME="$h" i3 -C -c features/oberflaeche/i3.conf
+    rm -rf "$h"
 fi
 check "install.sh --help" bash -c "bash install.sh --help | grep -q zuruecksetzen"
 check "zuruecksetzen --help" bash -c "./zuruecksetzen --help | grep -qi vorschau"
@@ -44,7 +58,7 @@ if [ "$(id -u)" -ne 0 ]; then
 else
     check "install.sh verweigert root" bash -c "! bash install.sh --kein-neustart </dev/null 2>/dev/null"
 fi
-mapfile -t order < <(sed -n 's/^ORDER=(\(.*\))$/\1/p' setup | tr ' ' '\n')
+mapfile -t order < <(bash -c "$(sed -n '/^ORDER=(/,/)$/p' setup)"'; printf "%s\n" "${ORDER[@]}"')
 dirs=$(for d in features/*/; do d=${d%/}; echo "${d##*/}"; done | sort | paste -sd' ')
 expect "jede Funktion steht in ORDER" "$(printf '%s\n' "${order[@]}" | sort | paste -sd' ')" "$dirs"
 for f in features/*/feature.sh; do
@@ -67,7 +81,8 @@ export STUB_PYCHARM="$T/fake-pycharm" KI_TEST_IDE_SLEEP=3 STUB_CLAUDE="$REPO/tes
 unset DISPLAY XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME SSH_AUTH_SOCK KI_PROJECT KI_USE_UV
 mkdir -p "$T/bin" "$STUB_STATE" "$HOME" "$XDG_RUNTIME_DIR"
 for c in apt-get apt-mark apt-cache dpkg-query systemctl swapon swapoff nvidia-smi lspci visudo sysctl \
-         apparmor_parser mkswap ubuntu-drivers gpg timedatectl curl i3-msg i3status urxvt; do
+         apparmor_parser mkswap ubuntu-drivers gpg timedatectl curl i3-msg i3status urxvt \
+         netplan busctl amixer tlp iw rfkill lazygit xrandr dbus-run-session gnome-keyring-daemon; do
     ln -s "$REPO/tests/stub" "$T/bin/$c"
 done
 ORIG_PATH=$PATH
@@ -79,6 +94,36 @@ printf '# gai.conf\n#precedence ::ffff:0:0/96  100\n' > "$R/etc/gai.conf"
 printf 'UUID=abc / ext4 defaults 0 1\n/swap.img none swap sw 0 0\n' > "$R/etc/fstab"
 head -c 1048576 /dev/zero > "$R/swap.img"; chmod 600 "$R/swap.img"
 cp /etc/os-release "$R/etc/os-release"
+# Laptop-Hardware im Schein-/sys: Akku, Bildschirmbeleuchtung, WLAN-Adapter. Der Kreislauf unten gilt als PC
+# mit RTX 2060 (KI_HW_…); die Laptop-Prüfungen schalten auf Laptop um.
+mkdir -p "$R/sys/class/power_supply/BAT0" "$R/sys/class/backlight/intel_backlight" "$R/sys/class/net/wlan0/wireless"
+printf 'Battery\n' > "$R/sys/class/power_supply/BAT0/type"; printf '78\n' > "$R/sys/class/power_supply/BAT0/capacity"
+printf 'Discharging\n' > "$R/sys/class/power_supply/BAT0/status"
+printf '30000000\n' > "$R/sys/class/power_supply/BAT0/energy_now"; printf '40000000\n' > "$R/sys/class/power_supply/BAT0/energy_full"
+printf '10000000\n' > "$R/sys/class/power_supply/BAT0/power_now"
+printf 'raw\n' > "$R/sys/class/backlight/intel_backlight/type"; printf '1000\n' > "$R/sys/class/backlight/intel_backlight/max_brightness"
+printf '500\n' > "$R/sys/class/backlight/intel_backlight/brightness"
+export KI_HW_LAPTOP=0 KI_HW_NVIDIA="GeForce RTX 2060"
+# Claude-App: Schlüssel-Attrappe für die Paketquelle (echter Aufbau, eigener Fingerabdruck) und Schein-Programm
+mkdir -p "$STUB_STATE/fixtures"
+KI_TEST_APP_FINGERABDRUCK=$(python3 - "$STUB_STATE/fixtures/claude-key.asc" <<'PY'
+import base64, hashlib, os, sys
+mpi = lambda b: (len(b) * 8 - 8 + b[0].bit_length()).to_bytes(2, "big") + b
+n = bytes([0x80 | os.urandom(1)[0]]) + os.urandom(255)
+rumpf = bytes([4]) + (1700000000).to_bytes(4, "big") + bytes([1]) + mpi(n) + mpi(bytes([1, 0, 1]))
+paket = bytes([0x99]) + len(rumpf).to_bytes(2, "big") + rumpf          # Hauptschlüssel, altes Format
+open(sys.argv[1], "w").write("-----BEGIN PGP PUBLIC KEY BLOCK-----\n\n" + base64.encodebytes(paket).decode()
+                             + "=AAAA\n-----END PGP PUBLIC KEY BLOCK-----\n")
+print(hashlib.sha1(b"\x99" + len(rumpf).to_bytes(2, "big") + rumpf).hexdigest().upper())
+PY
+)
+export KI_TEST_APP_FINGERABDRUCK KI_TEST_APP_LOG="$T/claude-app.log"
+cat > "$T/bin/claude-desktop" <<'SH'
+#!/bin/sh
+printf 'HOME=%s\nGIT=%s\nBUS=%s\nARGS=%s\n' "$HOME" "$GIT_CONFIG_GLOBAL" "$DBUS_SESSION_BUS_ADDRESS" "$*" > "$KI_TEST_APP_LOG"
+exec sleep 60
+SH
+chmod +x "$T/bin/claude-desktop"
 cp /etc/skel/.profile /etc/skel/.bashrc "$HOME/" 2>/dev/null || printf '# profile\n' > "$HOME/.profile"
 [ -f "$HOME/.bashrc" ] || printf '# bashrc\n' > "$HOME/.bashrc"
 printf 'ubuntu-minimal\nopenssh-client\n' > "$STUB_STATE/manual"
@@ -104,7 +149,10 @@ snapshot() {   # alles außer den Arbeitsordnern (projects, shared_data) und ~/.
 }
 before=$(snapshot)
 
-ALL=(basis netz schlank speicher nvidia cuda uv oberflaeche autologin menue pycharm claude dateien monitor node fernzugriff)
+ALL=(basis netz schlank speicher laptop nvidia cuda uv oberflaeche autologin menue pycharm claude claude-app git-tui git-app
+     dateien monitor node fernzugriff)
+check "claude-app: falscher Schlüssel wird abgelehnt" bash -c "! KI_TEST_APP_FINGERABDRUCK=0000 ./setup install claude-app >'$T/falsch.log' 2>&1 && grep -q 'falschen Fingerabdruck' '$T/falsch.log' && test ! -e '$R/etc/apt/keyrings/ki-claude-desktop.asc' && test ! -e '$R/etc/apt/sources.list.d/ki-claude-desktop.sources'"
+check "… und die halbe Installation restlos entfernt" ./setup remove claude-app
 check "setup install (alle außer igpu)" ./setup install "${ALL[@]}"
 for f in "${ALL[@]}"; do [ -f "$HOME/.ki/$f/.installed" ] || nok "$f nicht als installiert markiert"; done
 check "gai.conf: IPv4 zuerst" grep -q '^precedence ::ffff:0:0/96  100  # ki:netz$' "$R/etc/gai.conf"
@@ -133,7 +181,79 @@ expect "gai.conf-Zeile nur einmal" "$(grep -c 'ki:netz' "$R/etc/gai.conf")" "1"
 check "igpu scheitert ohne Monitor" bash -c "! ./setup install igpu"
 check "halbe Installation entfernbar" ./setup remove igpu
 check "Abhängige werden mit entfernt" bash -c "./setup remove oberflaeche && test ! -e '$HOME/.ki/pycharm' && test ! -e '$HOME/.ki/autologin'"
-check "und wieder installiert" ./setup install pycharm autologin
+check "und wieder installiert" ./setup install pycharm autologin claude-app git-app
+
+# Vorauswahl nach Hardware (install.sh fragt nur noch Claude und Git)
+expect "Vorauswahl: PC mit NVIDIA" "$(KI_HW_LAPTOP=0 ./setup vorauswahl | paste -sd' ')" \
+    "basis netz schlank speicher nvidia uv oberflaeche autologin menue pycharm claude git-tui dateien monitor"
+expect "Vorauswahl: Laptop ohne NVIDIA (kein Autologin)" "$(KI_HW_LAPTOP=1 KI_HW_NVIDIA='' ./setup vorauswahl | paste -sd' ')" \
+    "basis netz schlank speicher laptop uv oberflaeche menue pycharm claude git-tui dateien monitor"
+expect "install.sh --vorschau: Claude als App, Git beides" \
+    "$(KI_HW_LAPTOP=1 KI_HW_NVIDIA='' bash install.sh --vorschau --claude app --git beides | tail -n1)" \
+    "basis netz schlank speicher laptop uv oberflaeche menue pycharm dateien monitor claude-app git-tui git-app"
+expect "install.sh --vorschau: ohne Claude, Git als App" \
+    "$(bash install.sh --vorschau --claude keins --git app | tail -n1)" \
+    "basis netz schlank speicher nvidia uv oberflaeche autologin menue pycharm dateien monitor git-app"
+
+# Laptop: Deckel, Netz, Touchpad, Akku, Helligkeit, Ton, WLAN – Root-Helfer mit KI_ROOT (ohne sudo)
+check "Laptop: Deckel zu am Netzteil → weiterlaufen" grep -qx 'HandleLidSwitchExternalPower=ignore' "$R/etc/systemd/logind.conf.d/ki-laptop.conf"
+check "Laptop: Netzwerk-Datei nur für root, jedes Kabel optional" bash -c "[ \"\$(stat -c %a '$R/etc/netplan/60-ki-laptop.yaml')\" = 600 ] && grep -q ki-kabel '$R/etc/netplan/60-ki-laptop.yaml'"
+check "Laptop: Touchpad, TLP, sudo-Regel, Tasten" test -f "$R/etc/X11/xorg.conf.d/40-ki-touchpad.conf" -a -f "$R/etc/tlp.d/90-ki-laptop.conf" -a -f "$R/etc/sudoers.d/ki-laptop" -a -L "$HOME/.ki/laptop/i3.conf"
+check "Laptop: WLAN-Pakete (Adapter erkannt)" grep -qx iw "$STUB_STATE/installed"
+expect "ki laptop: Akku mit Restzeit" "$("$KI" laptop | sed -n 's/^Akku *//p')" "78 % · entlädt · noch ca. 3:00 h"
+check "Statusleiste zeigt den Akku" bash -c "'$KI' statusbar | grep -q 'Akku 78 %'"
+calls() { cat "$STUB_STATE/calls.log" 2>/dev/null; }
+: > "$STUB_STATE/calls.log"
+"$KI" laptop helligkeit +10 >/dev/null 2>&1
+check "Helligkeit über logind (ohne root)" grep -q 'SetBrightness ssu backlight intel_backlight 600$' <(calls)
+"$KI" laptop laut +5 >/dev/null 2>&1
+check "Lautstärke über amixer" grep -q '^amixer .*sset Master 45%' <(calls)
+check "Deckel: immer Bereitschaft" bash -c "'$KI' laptop deckel standby >/dev/null && grep -qx 'HandleLidSwitchExternalPower=suspend' '$R/etc/systemd/logind.conf.d/ki-laptop.conf'"
+check "… bleibt beim erneuten Anwenden" bash -c "./setup install laptop >/dev/null 2>&1 && grep -qx 'HandleLidSwitchExternalPower=suspend' '$R/etc/systemd/logind.conf.d/ki-laptop.conf'"
+check "… und zurück" "$KI" laptop deckel weiterlaufen
+check "Akku schonen: Ladegrenze 80 %" bash -c "'$KI' laptop akku schonen >/dev/null 2>&1 && grep -qx 'STOP_CHARGE_THRESH_BAT0=80' '$R/etc/tlp.d/90-ki-laptop.conf'"
+check "Akku normal: Grenzen zurückgesetzt" bash -c "'$KI' laptop akku normal >/dev/null 2>&1 && ! grep -q '^STOP' '$R/etc/tlp.d/90-ki-laptop.conf' && grep -q '^tlp setcharge 0 100 BAT0' '$STUB_STATE/calls.log'"
+cat > "$T/wlan.py" <<'PY'
+import json, subprocess, sys
+helfer, datei, netz = sys.argv[1], sys.argv[2], 'Café "Eck"'
+r = subprocess.run([helfer, "wlan-setzen", "wlan0", netz], input='pass"wort1\n', text=True)
+assert r.returncode == 0, "wlan-setzen"
+d = json.load(open(datei))
+pw = d["network"]["wifis"]["wlan0"]["access-points"][netz]["password"]
+assert len(pw) == 64 and set(pw) <= set("0123456789abcdef"), "Passwort mit \" muss als PSK gespeichert sein"
+assert d["network"]["wifis"]["wlan0"]["optional"] is True
+assert "ki-kabel" in d["network"]["ethernets"], "Kabel-Eintrag bleibt"
+liste = subprocess.run([helfer, "wlan-liste"], capture_output=True, text=True).stdout
+assert liste == netz + "\tki\n", liste
+assert subprocess.run([helfer, "wlan-vergessen", netz]).returncode == 0
+d = json.load(open(datei))
+assert "wifis" not in d["network"], d
+PY
+check "WLAN speichern (Umlaut, Anführungszeichen, PSK), auflisten, vergessen" python3 "$T/wlan.py" "$R/opt/ki/laptop/ki-laptop-root" "$R/etc/netplan/60-ki-laptop.yaml"
+check "ki wlan ohne gespeicherte Netze" bash -c "'$KI' wlan netze | grep -q 'Noch keine Netze'"
+expect "Skalierung automatisch nach Bildschirmgröße (14\" Full HD → 125 %)" "$(DISPLAY=:99 "$KI" anzeige dpi)" "120"
+
+# Claude-App: eigenes Home, eigener Schlüsselbund, eine Instanz, nichts bleibt nach dem Schließen
+check "Claude-App: Paketquelle mit geprüftem Schlüssel, Paket trägt keine eigene ein" bash -c "grep -q '^Signed-By: /etc/apt/keyrings/ki-claude-desktop.asc' '$R/etc/apt/sources.list.d/ki-claude-desktop.sources' && test -s '$R/etc/apt/keyrings/ki-claude-desktop.asc' && grep -qx 'CLAUDE_DESKTOP_ADD_REPO=\"false\"' '$R/etc/default/claude-desktop'"
+app_reste() { for p in /proc/[0-9]*; do tr '\0' '\n' 2>/dev/null < "$p/environ" | grep -qxF "HOME=$HOME/.ki/claude-app/home" && echo "${p#/proc/}"; done; }
+DISPLAY=:99 "$KI" claude-app >/dev/null 2>&1
+for _ in $(seq 40); do [ -s "$KI_TEST_APP_LOG" ] && break; sleep 0.25; done
+check "Claude-App: eigenes Home, deine Git-Einstellungen, Schlüsselbund über libsecret" bash -c "grep -qx 'HOME=$HOME/.ki/claude-app/home' '$KI_TEST_APP_LOG' && grep -qx 'GIT=$HOME/.ki/basis/git/config' '$KI_TEST_APP_LOG' && grep -q -- '--password-store=gnome-libsecret' '$KI_TEST_APP_LOG' && grep -q '^BUS=unix' '$KI_TEST_APP_LOG'"
+check "Claude-App: Projekte im App-Home verlinkt, Home nur für dich" bash -c "test -L '$HOME/.ki/claude-app/home/projects' && [ \"\$(stat -c %a '$HOME/.ki/claude-app/home')\" = 700 ]"
+check "Leiste zeigt die Claude-App" bash -c "'$KI' statusbar | grep -q 'Claude-App'"
+A="$HOME/.ki/claude-app/home"
+check "Claude-App: Browser für die Anmeldung, claude://-Links gehen an die App" bash -c "grep -qx epiphany-browser '$STUB_STATE/installed' && grep -qx 'MimeType=x-scheme-handler/claude;' '$A/.local/share/applications/ki-claude-link.desktop' && grep -qx 'Exec=$T/bin/claude-desktop %u' '$A/.local/share/applications/ki-claude-link.desktop' && grep -qx 'x-scheme-handler/claude=ki-claude-link.desktop' '$A/.config/mimeapps.list'"
+: > "$STUB_STATE/calls.log"; n=$(app_reste | wc -l)
+DISPLAY=:99 "$KI" claude-app >/dev/null 2>&1; sleep 1
+check "zweiter Aufruf holt das Fenster nach vorn statt neu zu starten" bash -c "grep -q 'focus' '$STUB_STATE/calls.log' && [ \"\$(for p in /proc/[0-9]*; do tr '\\0' '\\n' 2>/dev/null < \$p/environ | grep -qxF 'HOME=$HOME/.ki/claude-app/home' && echo x; done | wc -l)\" = $n ]"
+"$KI" claude-app beenden >/dev/null 2>&1
+check "ki claude-app beenden: keine Prozesse, keine Laufzeitdatei" bash -c "[ -z \"\$(for p in /proc/[0-9]*; do tr '\\0' '\\n' 2>/dev/null < \$p/environ | grep -qxF 'HOME=$HOME/.ki/claude-app/home' && echo x; done)\" ] && ! ls '$XDG_RUNTIME_DIR'/ki/claude-* 2>/dev/null"
+# Trägt die App (oder ein Update) einen eigenen Empfänger für claude:// ein, setzt der nächste Start den
+# eigenen wieder – andere Einträge bleiben
+printf '[Default Applications]\nx-scheme-handler/claude=claude-desktop.desktop\ntext/html=org.gnome.Epiphany.desktop\n\n[Added Associations]\nx-scheme-handler/claude=claude-desktop.desktop;\n' > "$A/.config/mimeapps.list"
+DISPLAY=:99 "$KI" claude-app >/dev/null 2>&1; "$KI" claude-app beenden >/dev/null 2>&1
+expect "Claude-App: Rückweg der Anmeldung nach jedem Start wieder richtig" "$(cat "$A/.config/mimeapps.list")" \
+    "$(printf '[Default Applications]\ntext/html=org.gnome.Epiphany.desktop\nx-scheme-handler/claude=ki-claude-link.desktop\n\n[Added Associations]\nx-scheme-handler/claude=claude-desktop.desktop;')"
 
 echo "3. Kerker mit bubblewrap"
 P="$HOME/projects"
@@ -227,6 +347,18 @@ expect "Git-Name im Kerker" "$("$KI" shell demo -- git config --global user.name
 check "Zugangsdaten aus dem Kerker auf dem Host gespeichert" grep -q 'u:geheim@example.org' "$HOME/.ki/basis/git/credentials"
 expect "und in einem anderen Projekt nutzbar" "$("$KI" shell eigen -- sh -c 'printf "protocol=https\nhost=example.org\n\n" | git credential fill' 2>/dev/null | sed -n 's/^password=//p')" "geheim"
 check "ki git vergessen" bash -c "'$KI' git vergessen && ! test -s '$HOME/.ki/basis/git/credentials'"
+# Git im Terminal (lazygit) und als App – im Kerker des Projekts
+printf '#!/bin/sh\necho "lazygit|$CONFIG_DIR|$XDG_STATE_HOME|$PWD|$(sed -n 2p "$CONFIG_DIR/config.yml" | cut -c1-30)"\n' > "$P/demo/code/.venv/bin/lazygit"
+chmod +x "$P/demo/code/.venv/bin/lazygit"
+expect "ki git tui: lazygit im Kerker, Einstellungen aus ~/.ki/git-tui, Zustand nicht im Projekt" \
+    "$("$KI" git tui demo </dev/null 2>&1 | cut -d'|' -f1-4)" "lazygit|$HOME/.config/lazygit|/tmp|$HOME/code"
+check "lazygit ohne Abrufen im Hintergrund" grep -q '^  autoFetch: false' "$HOME/.ki/git-tui/lazygit/config.yml"
+rm -f "$P/demo/code/.venv/bin/lazygit"
+check "ki git tui: unbekanntes Projekt verständlich abgelehnt" bash -c "'$KI' git tui gibtsnicht 2>&1 | grep -q 'gibt es nicht'"
+check "ki git app ohne Oberfläche verständlich abgelehnt" bash -c "'$KI' git app demo 2>&1 | grep -q 'brauchen die Oberfläche'"
+touch "$HOME/.ki/basis/git/gitk"
+check "git-app entfernen nimmt die gitk-Einstellungen mit" bash -c "./setup remove git-app >/dev/null && test ! -e '$HOME/.ki/basis/git/gitk' && ./setup install git-app >/dev/null"
+check "CLAUDE.md nennt die Hardware dieses Rechners" bash -c "grep -q 'GeForce RTX 2060 mit 6 GB VRAM (Compute Capability 7.5)' '$P/demo/code/CLAUDE.md' && grep -q 'Kein bf16' '$P/demo/code/CLAUDE.md' && ! grep -q '@HARDWARE@' '$P/demo/code/CLAUDE.md'"
 
 # clone und import (lokal, ohne Netz)
 src="$T/quelle"; mkdir -p "$src/.venv" "$src/.idea"; echo 'torch' > "$src/requirements.txt"; echo x > "$src/main.py"
@@ -266,24 +398,49 @@ check "ki test (ML-Vorlage, ohne PyTorch: GPU-Tests übersprungen)" bash -c "'$K
 export KI_CLAUDE_BIN="$R/opt/ki/claude/current/claude" CLAUDE_CONFIG_DIR="$HOME/.ki/claude/konfig"
 check "ki claude ohne Anmeldung verweigert" bash -c "! '$KI' claude demo </dev/null >/dev/null 2>&1"
 cat > "$T/anmelden.py" <<'PY'
-import os, re, subprocess, sys, time, urllib.request, urllib.parse
+import os, queue, re, signal, subprocess, sys, threading, time, urllib.error, urllib.request, urllib.parse
 env = dict(os.environ, KI_ANMELDEN_IP="127.0.0.1", FAKE_CODE="abc#def", NO_PROXY="*", no_proxy="*")
-p = subprocess.Popen([sys.argv[1], "claude", "anmelden"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-adresse, t0 = None, time.time()
-while adresse is None and time.time() - t0 < 30:
-    m = re.search(r"http://127\.0\.0\.1:\d+/[A-Za-z0-9_-]+", p.stdout.readline())
-    adresse = m.group(0) if m else None
-offen = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-seite = offen.open(adresse).read().decode()
-assert "oauth/authorize" in seite and "<form" in seite, "Seite ohne Link/Formular"
+p = subprocess.Popen([sys.argv[1], "claude", "anmelden"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                     text=True, start_new_session=True)
+zeilen = queue.Queue()
+threading.Thread(target=lambda: [zeilen.put(z) for z in p.stdout], daemon=True).start()
+
+def ablauf():
+    adresse, t0 = None, time.time()
+    while adresse is None:
+        try:
+            z = zeilen.get(timeout=max(0.1, 30 - (time.time() - t0)))
+        except queue.Empty:
+            return "keine Adresse nach 30 s – Ausgabe gepuffert?"
+        m = re.search(r"http://127\.0\.0\.1:\d+/[A-Za-z0-9_-]+", z)
+        adresse = m.group(0) if m else None
+    offen = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    seite = offen.open(adresse, timeout=10).read().decode()
+    if "oauth/authorize" not in seite or "<form" not in seite:
+        return "Seite ohne Link/Formular"
+    try:
+        offen.open(adresse + "x", timeout=10)
+        return "fremde Adresse nicht abgewiesen"
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            return f"fremde Adresse: {e.code} statt 404"
+    offen.open(adresse, data=urllib.parse.urlencode({"code": "abc#def"}).encode(), timeout=10).read()
+    try:
+        p.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        return "Anmeldung endet nicht"
+    return p.returncode
+
 try:
-    offen.open(adresse + "x")
-    sys.exit("fremde Adresse nicht abgewiesen")
-except urllib.error.HTTPError as e:
-    assert e.code == 404
-offen.open(adresse, data=urllib.parse.urlencode({"code": "abc#def"}).encode()).read()
-p.communicate(timeout=60)
-sys.exit(p.returncode)
+    ergebnis = ablauf()
+except Exception as fehler:   # noqa: BLE001 – jeder Fehler ist ein Testfehler
+    ergebnis = f"Fehler: {fehler!r}"
+if ergebnis != 0:             # nie hängen bleiben: Anmeldung samt Kindern beenden
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+sys.exit(ergebnis)
 PY
 check "ki claude anmelden: Handy-Seite, Code wird eingetragen" python3 "$T/anmelden.py" "$KI"
 check "Anmeldung gespeichert (für alle Projekte)" test -f "$HOME/.ki/claude/konfig/.credentials.json"
@@ -310,7 +467,8 @@ rm -f "$HOME/claude-aufrufe.log"   # Aufrufe auf dem Host (Anmeldestatus) – nu
 # shellcheck disable=SC2030  # eigenes Home nur für diese Kopie (Subshell)
 (
     S="$T/sys"; export HOME="$T/home2"; mkdir -p "$HOME"
-    rsync -a --exclude .git "$REPO/" "$S/"
+    # ohne Besitzer: als root übernähme rsync -a den Besitzer des Repos – Git verweigerte dann die Kopie
+    rsync -a --no-owner --no-group --exclude .git "$REPO/" "$S/"
     git -C "$S" init -q -b main && git -C "$S" add -A && git -C "$S" -c user.name=t -c user.email=t@t commit -qm v1
     check "setup projekt legt ki-setup an" "$S/setup" projekt
     expect "Quelle für Neuerungen ist das Projekt" "$("$S/setup" quelle)" "$HOME/projects/ki-setup/code"
@@ -321,11 +479,42 @@ rm -f "$HOME/claude-aufrufe.log"   # Aufrufe auf dem Host (Anmeldestatus) – nu
     mkdir -p "$T/stick"
     check "setup sichern schreibt ein Bundle" "$S/setup" sichern "$T/stick"
     check "Bundle lässt sich klonen (Wiederherstellen)" bash -c "git clone -q '$T'/stick/ki-setup-*.bundle '$T/zurueck' && test -f '$T/zurueck/NEU.txt'"
+    # Installer-Datei für den Laptop: ganzes Setup in einer Datei, geprüft und ohne Git-Server
+    check "setup installer schreibt ki-setup.sh" "$S/setup" installer "$T/stick"
+    check "Installer-Datei: ausführbar, mit Kennung" bash -c "test -x '$T/stick/ki-setup.sh' && head -n 3 '$T/stick/ki-setup.sh' | grep -q KI-WORKSTATION-INSTALLER"
+    check "Installer auspacken (als Datei)" bash -c "bash '$T/stick/ki-setup.sh' --entpacken '$T/aus1' >/dev/null && test -f '$T/aus1/setup/NEU.txt' && [ -z \"\$(git -C '$T/aus1/setup' remote)\" ]"
+    check "Installer auspacken (wie curl … | bash)" bash -c "cat '$T/stick/ki-setup.sh' | bash -s -- --entpacken '$T/aus2' >/dev/null && test -f '$T/aus2/setup/NEU.txt'"
+    head -c 30000 "$T/stick/ki-setup.sh" > "$T/kaputt.sh"
+    check "unvollständige Datei wird erkannt" bash -c "bash '$T/kaputt.sh' --entpacken '$T/aus3' 2>&1 | grep -q Prüfsumme && test ! -e '$T/aus3/setup'"
+    git clone -q "$S" "$T/alt" && git -C "$T/alt" reset -q --hard HEAD~1
+    check "setup update aus der Installer-Datei" "$T/alt/setup" update "$T/stick/ki-setup.sh" --yes
+    check "Neuerung angekommen (Installer-Datei)" test -f "$T/alt/NEU.txt"
+    # Im Heimnetz anbieten: nur die Adresse mit Zufallscode liefert, nach dem Ende ist nichts mehr offen
+    git -C "$T/alt" reset -q --hard HEAD~1
+    KI_TEILEN_IP=127.0.0.1 "$S/setup" teilen 18765 > "$T/teilen.log" 2>&1 &
+    for _ in $(seq 60); do grep -q 'curl -fsSL http' "$T/teilen.log" && break; sleep 0.25; done
+    url=$(sed -n 's/.*curl -fsSL \(http[^ ]*\) | bash.*/\1/p' "$T/teilen.log" | head -n1)
+    check "teilen: Adresse mit Zufallscode" grep -Eq '^http://127\.0\.0\.1:187[0-9]{2}/[A-Za-z0-9_-]{12}$' <<< "$url"
+    [ -n "$url" ] || { sed 's/^/      /' "$T/teilen.log"; url="http://127.0.0.1:1/fehlt"; }
+    check "teilen: andere Adresse → nichts" bash -c "! curl -fsS -o /dev/null '${url%/*}/' 2>/dev/null"
+    check "teilen: Installer abrufbar" bash -c "curl -fsSL '$url' -o '$T/geteilt.sh' && head -n 3 '$T/geteilt.sh' | grep -q KI-WORKSTATION-INSTALLER"
+    check "ki update über die Heimnetz-Adresse" "$T/alt/setup" update "$url" --yes
+    check "Neuerung angekommen (Heimnetz)" test -f "$T/alt/NEU.txt"
+    pkill -TERM -f 'core/teilen.py' 2>/dev/null; wait
+    check "teilen: danach nicht mehr erreichbar" bash -c "! curl -fsS -o /dev/null '$url' 2>/dev/null"
     # Übergang ohne GitHub: altes ~/.ki/system (Server nicht erreichbar) wird aus dem neueren Stand übernommen
     export HOME="$T/home3" KI_ROOT="$T/root3"; mkdir -p "$HOME/.ki" "$KI_ROOT/etc/apt/sources.list.d" "$KI_ROOT/opt"
     git clone -q "$S" "$HOME/.ki/system" && git -C "$HOME/.ki/system" reset -q --hard HEAD~1
     git -C "$HOME/.ki/system" remote set-url origin https://github.invalid/gesperrt
     check "install.sh übernimmt neueren Stand ohne Git-Server" bash -c "KI_ALS_ROOT=1 bash '$S/install.sh' --funktionen basis --ja --kein-neustart </dev/null >'$T/install3.log' 2>&1 && test -f '$HOME/.ki/system/NEU.txt' && test -f '$HOME/.ki/basis/.installed'"
+    # Frischer Rechner (Laptop) nur mit der Installer-Datei
+    export HOME="$T/home4" KI_ROOT="$T/root4"; mkdir -p "$HOME" "$KI_ROOT/etc/apt/sources.list.d" "$KI_ROOT/opt"
+    vorher=$(find /tmp -maxdepth 1 -name 'ki-setup.*' 2>/dev/null | wc -l)
+    check "Installer-Datei richtet einen frischen Rechner ein" bash -c "KI_ALS_ROOT=1 bash '$T/stick/ki-setup.sh' --funktionen 'basis git-tui' --ja --kein-neustart </dev/null >'$T/install4.log' 2>&1 && test -f '$HOME/.ki/git-tui/.installed' && test -f '$HOME/.ki/system/NEU.txt'"
+    check "… ohne origin (Neuerungen: ki update <quelle>)" bash -c "[ -z \"\$(git -C '$HOME/.ki/system' remote)\" ]"
+    expect "… Zwischenordner aufgeräumt" "$(find /tmp -maxdepth 1 -name 'ki-setup.*' 2>/dev/null | wc -l)" "$vorher"
+    check "ki update ohne Quelle erklärt, woher" bash -c "'$HOME/.ki/system/setup' update 2>&1 | grep -q 'Installer-Datei'"
+    check "install.sh auf eingerichtetem Rechner: nur neu anwenden" "$HOME/.ki/system/setup" update "$HOME/.ki/system" --yes
     exit "$FAIL"
 ) || FAIL=1
 

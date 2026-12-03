@@ -1,0 +1,201 @@
+#!/usr/bin/python3 -I
+"""ki-netz – Netzwerk-Datei der Funktion laptop: /etc/netplan/60-ki-laptop.yaml (braucht root).
+
+  ki-netz vorbereiten          Datei-Inhalt ausgeben: eingetragene WLAN-Netze bleiben, alle schon
+                               eingerichteten Schnittstellen werden "optional" (kein 2-Minuten-Warten beim
+                               Booten, wenn das Kabel fehlt oder kein bekanntes WLAN in Reichweite ist), und
+                               jedes Netzwerkkabel (auch USB-Adapter, Handy per USB) bekommt eine Adresse
+  ki-netz setzen <if> <netz>   WLAN-Netz eintragen – Passwort von der Standardeingabe (leer = offenes Netz)
+  ki-netz vergessen <netz>     WLAN-Netz austragen
+  ki-netz liste                gespeicherte WLAN-Netze: "netz<TAB>ki" (hier eingetragen) oder "<TAB>ubuntu"
+
+Die Datei ist JSON – gültiges YAML. netplan führt sie mit der Konfiguration des Ubuntu-Installers zusammen.
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.environ.get("KI_ROOT", "")
+DATEI = ROOT + "/etc/netplan/60-ki-laptop.yaml"
+# Jedes Kabel: kabelgebundene Schnittstellen heißen en… (eingebaut, USB-Adapter, Handy per USB-Tethering)
+KABEL = {"match": {"name": "en*"}, "dhcp4": True, "optional": True}
+
+
+def fehler(text: str) -> None:
+    print(f"ki-netz: {text}", file=sys.stderr)
+    sys.exit(1)
+
+
+def laden() -> dict:
+    try:
+        with open(DATEI, encoding="utf-8") as f:
+            text = f.read()
+        daten = json.loads(text) if text.strip() else {}
+    except FileNotFoundError:
+        daten = {}
+    except (OSError, ValueError) as e:
+        fehler(f"{DATEI} nicht lesbar: {e}")
+    netz = daten.setdefault("network", {})
+    netz["version"] = 2
+    return daten
+
+
+def speichern(daten: dict) -> None:
+    tmp = DATEI + ".neu"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(daten, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, DATEI)
+
+
+def yaml_text(roh: str) -> str:
+    """Schlüssel aus "netplan get" lesbar machen: "Caf\\xE9 \\"Eck\\"" → Café "Eck"."""
+    if len(roh) >= 2 and roh[0] == roh[-1] == '"':
+        try:
+            return roh[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
+        except UnicodeDecodeError:
+            return roh[1:-1]
+    if len(roh) >= 2 and roh[0] == roh[-1] == "'":
+        return roh[1:-1].replace("''", "'")
+    return roh
+
+
+def netplan_get(schluessel: str) -> dict:
+    """Schnittstellen der ganzen netplan-Konfiguration (alle Dateien zusammen): {name: {zugangspunkte}}.
+
+    Ausgabe von "netplan get": Schnittstelle in Spalte 0, ihre Schlüssel um 2 eingerückt, die Netze
+    unter access-points um 4."""
+    befehl = ["netplan", "get", schluessel]
+    if ROOT:
+        befehl[2:2] = ["--root-dir", ROOT]
+    try:
+        aus = subprocess.run(befehl, capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    baum, name, im_ap = {}, None, False
+    for zeile in aus.splitlines():
+        if not zeile.strip() or zeile.lstrip().startswith("#"):
+            continue
+        einzug = len(zeile) - len(zeile.lstrip(" "))
+        # Schlüssel: bloß, in "…" (mit \-Escapes) oder in '…'; danach ":" und höchstens "{}"
+        m = re.match(r'^\s*("(?:[^"\\]|\\.)*"|\'(?:[^\']|\'\')*\'|[^"\'\s][^:]*?):\s*(\{\})?\s*$', zeile)
+        schl = yaml_text(m.group(1)) if m else None
+        if einzug == 0:
+            name = schl
+            if name:
+                baum[name] = set()
+            im_ap = False
+        elif einzug == 2:
+            im_ap = zeile.strip() == "access-points:"
+        elif einzug == 4 and im_ap and name and schl:
+            baum[name].add(schl)
+    return baum
+
+
+def eigene_netze(daten: dict) -> dict:
+    return {name: set(wlan.get("access-points", {}))
+            for name, wlan in daten["network"].get("wifis", {}).items()}
+
+
+def vorbereiten() -> None:
+    daten = laden()
+    netz = daten["network"]
+    for name in netplan_get("ethernets"):
+        if name != "ki-kabel":
+            netz.setdefault("ethernets", {}).setdefault(name, {})["optional"] = True
+    netz.setdefault("ethernets", {})["ki-kabel"] = KABEL
+    # WLAN nur, wenn es Zugangspunkte hat – ein WLAN-Eintrag ohne lässt netplan abstürzen
+    for name, punkte in netplan_get("wifis").items():
+        if punkte:
+            netz.setdefault("wifis", {}).setdefault(name, {})["optional"] = True
+    print(json.dumps(daten, ensure_ascii=False, indent=2))
+
+
+def passwort_fuer(netzname: str, pw: str):
+    """netplan schreibt das Passwort ungeschützt in die wpa_supplicant-Datei – mit " oder \\ darin
+    ginge sie kaputt. Dann den daraus abgeleiteten Schlüssel (64 Hex-Zeichen, nur WPA2) eintragen."""
+    if not pw:
+        return None
+    if re.fullmatch(r"[0-9a-fA-F]{64}", pw):
+        return pw
+    if any(ord(z) < 32 or ord(z) == 127 for z in pw):
+        fehler("Das Passwort enthält Steuerzeichen.")
+    if not 8 <= len(pw.encode()) <= 63:
+        fehler("Ein WLAN-Passwort hat 8 bis 63 Zeichen.")
+    if '"' in pw or "\\" in pw:
+        return hashlib.pbkdf2_hmac("sha1", pw.encode(), netzname.encode(), 4096, 32).hex()
+    return pw
+
+
+def setzen(schnittstelle: str, netzname: str) -> None:
+    if not netzname or len(netzname.encode()) > 32:
+        fehler("Der Netzname hat 1 bis 32 Zeichen.")
+    if any(ord(z) < 32 or ord(z) == 127 for z in netzname):
+        fehler("Der Netzname enthält Steuerzeichen.")
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,15}", schnittstelle):
+        fehler(f"Ungültige Schnittstelle: {schnittstelle}")
+    pw = passwort_fuer(netzname, sys.stdin.readline().rstrip("\n"))
+    daten = laden()
+    wlan = daten["network"].setdefault("wifis", {}).setdefault(schnittstelle, {})
+    wlan["dhcp4"] = True
+    wlan["optional"] = True
+    zugang = {"password": pw} if pw else {}
+    wlan.setdefault("access-points", {})[netzname] = zugang
+    speichern(daten)
+
+
+def vergessen(netzname: str) -> None:
+    daten = laden()
+    eigene = eigene_netze(daten)
+    if not any(netzname in punkte for punkte in eigene.values()):
+        fehler(f"'{netzname}' ist hier nicht gespeichert.")
+    alle = netplan_get("wifis")
+    wifis = daten["network"]["wifis"]
+    for name, punkte in eigene.items():
+        if netzname not in punkte:
+            continue
+        del wifis[name]["access-points"][netzname]
+        if not wifis[name]["access-points"]:
+            # Ohne Zugangspunkte bleibt der Eintrag nur, wenn der Ubuntu-Installer für diese Schnittstelle
+            # eigene Netze hat (sonst stürzt netplan ab)
+            if alle.get(name, set()) - punkte:
+                del wifis[name]["access-points"]
+            else:
+                del wifis[name]
+    if not wifis:
+        del daten["network"]["wifis"]
+    speichern(daten)
+
+
+def liste() -> None:
+    eigene = set()
+    for punkte in eigene_netze(laden()).values():
+        for name in sorted(punkte):
+            eigene.add(name)
+            print(f"{name}\tki")
+    for punkte in netplan_get("wifis").values():
+        for name in sorted(punkte - eigene):
+            print(f"{name}\tubuntu")
+
+
+def main() -> None:
+    a = sys.argv[1:]
+    if a[:1] == ["vorbereiten"]:
+        vorbereiten()
+    elif a[:1] == ["setzen"] and len(a) == 3:
+        setzen(a[1], a[2])
+    elif a[:1] == ["vergessen"] and len(a) == 2:
+        vergessen(a[1])
+    elif a[:1] == ["liste"]:
+        liste()
+    else:
+        print(__doc__.strip(), file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

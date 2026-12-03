@@ -1,8 +1,8 @@
 # KI-Workstation
 
-Schlankes Programmier- und KI-System für einen PC mit schwacher Hardware (i7-7700K, 16 GB RAM,
+Schlankes Programmier- und KI-System für PC und Laptop mit schwacher Hardware (z. B. i7-7700K, 16 GB RAM,
 RTX 2060 6 GB): Ubuntu Server ohne Desktop, i3 mit dunklem Textmenü, PyCharm und alle Werkzeuge im
-bubblewrap-„Kerker“. Jedes Projekt ist ein Ordner, jede Funktion des Systems hat ihren eigenen Ordner,
+bubblewrap-„Kerker“. Was der Rechner hat (Laptop-Akku, NVIDIA, WLAN), erkennt das Setup selbst. Jedes Projekt ist ein Ordner, jede Funktion des Systems hat ihren eigenen Ordner,
 und alles lässt sich einzeln installieren und **restlos** wieder entfernen.
 
 - **Leistung fürs Rechnen:** kein Desktop, keine Hintergrunddienste, kein Hintergrund-Traffic.
@@ -39,15 +39,23 @@ aktualisieren** (`ki update`) zeigt die neuen Commits aus dem Projekt und spielt
 **Menü → Dateien & USB → Setup sichern** (`ki setup sichern`) schreibt alles mit Verlauf in eine
 Datei auf den USB-Stick. Ein Git-Server ist nicht nötig.
 
+**Zweiter Rechner, z. B. ein Laptop:** **Menü → Dateien & USB → Setup für einen anderen Rechner**
+(`ki setup installer`) schreibt das ganze Setup als eine Datei `ki-setup.sh` auf den USB-Stick – oder
+bietet es im Heimnetz an (`ki setup teilen`). Am frisch installierten Ubuntu Server genügt dann
+`bash ki-setup.sh`. Schritt für Schritt: [docs/LAPTOP.md](docs/LAPTOP.md).
+
 ## Installieren – ein Befehl
 
 `install.sh` richtet alles ein: fragt einmal nach dem Passwort, legt das Setup nach `~/.ki/system`,
-bringt Ubuntu auf den neuesten Stand, zeigt die Standardauswahl (`n` = selbst auswählen), installiert
-und startet neu – danach geht es direkt ins Menü. Dauer: 15–40 Minuten. Woher das Setup kommt:
+fragt, ob du **Claude und Git im Terminal, als App oder beides** möchtest, bringt Ubuntu auf den
+neuesten Stand, zeigt die Vorauswahl für diesen Rechner (`n` = selbst auswählen), installiert und
+startet neu – danach geht es direkt ins Menü. Dauer: 15–40 Minuten. Woher das Setup kommt:
 
 | Lage | Befehl |
 |---|---|
 | Setup liegt schon auf dem PC (Projekt ki-setup oder `~/.ki/system`) | `~/projects/ki-setup/code/install.sh` |
+| Laptop oder zweiter Rechner: Installer-Datei vom USB-Stick | `sudo mount /dev/sdb1 /mnt && bash /mnt/ki-setup.sh` |
+| … oder aus dem Heimnetz (am PC: `ki setup teilen`) | `curl -fsSL http://<pc>:8765/<code> \| bash` |
 | Sicherung auf dem USB-Stick (nach dem Neuinstallieren von Ubuntu) | `git clone /media/STICK/ki-setup-….bundle ~/.ki/system && ~/.ki/system/install.sh` |
 | Erstes Mal, nichts auf dem PC: Claude überträgt es | siehe [Erstes Übertragen per Claude](#erstes-übertragen-per-claude) |
 
@@ -62,7 +70,8 @@ Rechnername, Sprache, Partitionen und Bootloader. Projekte der ersten Fassung (C
 Nur ansehen, ohne etwas zu ändern: `sudo ~/.ki/system/zuruecksetzen --vorschau`.
 Bitte direkt am PC starten (nicht per SSH, nicht aus der Oberfläche: dort erst Strg+Alt+F2).
 
-Weitere Optionen: `--auswahl` (Funktionen selbst wählen), `--ja` (keine Rückfragen),
+Weitere Optionen: `--claude terminal|app|beides|keins` und `--git …` (Fragen vorab beantworten),
+`--vorschau` (nur zeigen, was erkannt und installiert würde), `--auswahl` (Funktionen selbst wählen), `--ja` (keine Rückfragen),
 `--kein-neustart`, `--quelle <ordner|bundle>`, beim Zurücksetzen `--projekte-loeschen`,
 `--ssh-behalten` – alles in `install.sh --help`. Auf einem schon eingerichteten System spielt
 `install.sh` den neuen Stand ein und bietet neue Funktionen (z. B. `claude`) an.
@@ -120,16 +129,20 @@ GRUB-Menü fehlt – am Bootloader ändert dieses Setup nichts.
 | `netz` | ja | IPv4 vor IPv6 – gegen abbrechende Downloads bei halbem IPv6 |
 | `schlank` | ja | cloud-init, snapd, unnötige Dienste und automatische Updates aus (snapd bleibt installiert, läuft aber nicht) |
 | `speicher` | ja | zram (komprimierter RAM-Swap), earlyoom gegen Einfrieren, Journal-Limit |
-| `nvidia` | ja | NVIDIA-Treiber + Persistence Mode |
+| `laptop` | auf Laptops | Akku in der Leiste, Deckel, Helligkeits- und Lautstärketasten, Touchpad, WLAN (Win+N), Akku schonen |
+| `nvidia` | mit NVIDIA | NVIDIA-Treiber + Persistence Mode (auf Laptops ohne – die GPU darf schlafen) |
 | `uv` | ja | schnelle Python-Paketinstallation ohne Doppelkopien |
-| `oberflaeche` | ja | Xorg + i3 + urxvt, Statusleiste mit GPU und Jobs |
-| `autologin` | ja | ohne Passwort direkt ins Menü |
+| `oberflaeche` | ja | Xorg + i3 + urxvt, Statusleiste mit GPU und Jobs, Skalierung nach Bildschirmgröße |
+| `autologin` | am PC | ohne Passwort direkt ins Menü (auf Laptops nicht vorgewählt) |
 | `menue` | ja | Textmenü mit Einstellungen; Ausschalten und CPU-Modus ohne Passwort |
 | `pycharm` | ja | PyCharm, im Kerker gestartet |
-| `claude` | ja | Claude Code im Projekt-Kerker und per Fernsteuerung vom Handy; Anmelden per QR-Code |
+| `claude` | Frage „Claude“: Terminal | Claude Code im Projekt-Kerker und per Fernsteuerung vom Handy; Anmelden per QR-Code |
+| `claude-app` | Frage „Claude“: App | Claude Desktop (Beta) als Fenster (Win+C) – ohne Kerker, eigenes Home in `~/.ki/claude-app` |
+| `git-tui` | Frage „Git“: Terminal | lazygit: Änderungen, Commits, Verlauf mit der Tastatur – im Projekt-Kerker |
+| `git-app` | Frage „Git“: App | git gui und gitk: Fenster für die Maus – im Projekt-Kerker |
 | `dateien` | ja | Dateimanager (Midnight Commander) und USB-Sticks |
 | `monitor` | ja | nvtop (GPU) und htop (CPU/RAM) |
-| `igpu` | nein | Bildschirm über die Intel-Grafik – volles VRAM für CUDA (Monitor ans Mainboard) |
+| `igpu` | nein | PC: Bildschirm über die Intel-Grafik – volles VRAM für CUDA (Monitor ans Mainboard) |
 | `cuda` | nein | CUDA-Toolkit (nvcc) – für PyTorch nicht nötig |
 | `node` | nein | Node.js + npm |
 | `fernzugriff` | nein | SSH-Server für den Zweitrechner |
@@ -166,14 +179,18 @@ danach ist das System wieder genau wie frisch installiert (im Systemtest mit ech
 | Sprachmodell lokal | Neues Projekt → Vorlage llm, dann `chat.py` | `ki shell sprache -- python chat.py` |
 | Notebook | `.ipynb` in PyCharm öffnen | `ki jupyter bilder` (nur für den Zweitrechner) |
 | Git-Name, Zugangsdaten | Einstellungen → Git | `ki git` |
+| Git: Änderungen ansehen, Commit, Verlauf | Projekt → Git (lazygit) / Git-Fenster / Git-Verlauf | `ki git tui bilder`, `ki git app bilder`, `ki git verlauf bilder` |
 | Dateien, USB-Stick | Dateien & USB | `ki dateien` (Win+D), `ki usb` |
 | Bildschirm, Skalierung, Tastatur | Einstellungen | – |
 | Platz freimachen | Projekte verwalten | `ki list --size`, `ki clean bilder` |
 | Claude im Projekt / vom Handy steuern | Claude → Claude in einem Projekt / Fernsteuerung | `ki claude bilder`, `ki claude fern bilder` |
+| Claude-App | Claude → Claude-App öffnen (Win+C) | `ki claude-app`, `ki claude-app beenden` |
+| Laptop: WLAN, Akku, Deckel | Einstellungen → WLAN / Laptop (Win+N) | `ki wlan`, `ki laptop` |
+| Setup für den Laptop | Dateien & USB → Setup für einen anderen Rechner | `ki setup installer`, `ki setup teilen` |
 | Tests des Projekts (mit GPU) | Projekte verwalten → Projekt → Tests ausführen | `ki test bilder` |
 | Setup sichern (USB) | Dateien & USB → Setup sichern | `ki setup sichern` |
 | Etwas stimmt nicht | System → Diagnose | `ki doctor` |
-| Setup aktualisieren | System → Setup aktualisieren | `ki update` |
+| Setup aktualisieren | System → Setup aktualisieren (… aus Datei oder Heimnetz) | `ki update`, `ki update /media/ki/STICK/ki-setup.sh` |
 
 **Fenster nebeneinander:** Terminal, Dateien, GPU-Monitor und Jupyter öffnen sich als eigene Fenster
 neben dem aktuellen – i3 teilt den Bildschirm von selbst (zwei Fenster = je eine Hälfte). Jedes
@@ -184,12 +201,15 @@ letzte Fenster zu, geht es zurück zum Menü.
 Tasten: **Win+1** Menü · **Win+2** IDE · **Win+3** Extra · **Win+T** Terminal im Projekt ·
 **Win+Enter** Terminal (Host) · **Win+D** Dateien · **Win+G** GPU-Monitor · **Win+Pfeil** Fenster
 wechseln · **Win+Shift+Q** Fenster schließen · **Win+E** nebeneinander ↔ untereinander · **Win+W**
-als Reiter · **Win+R** Größe · **Win+O** auf den zweiten Monitor. Alles Weitere: `ki help`.
+als Reiter · **Win+R** Größe · **Win+O** auf den zweiten Monitor · **Win+C** Claude-App ·
+**Win+N** WLAN (Laptop). Alles Weitere: `ki help`.
 
 ## Dokumentation
 
 - [docs/ERSTE-SCHRITTE.md](docs/ERSTE-SCHRITTE.md) – Einstieg: Projekt, Programmieren, Trainieren,
   KI ausführen, Git (auch im Menü unter *Hilfe*)
+- [docs/LAPTOP.md](docs/LAPTOP.md) – Laptop oder zweiten Rechner einrichten (Installer-Datei, Heimnetz),
+  Claude und Git als App oder im Terminal, Akku, Deckel, WLAN
 - [docs/SYSTEM.md](docs/SYSTEM.md) – wie alles funktioniert: Funktionen, Ordner, Kerker, Einstellungen,
   Entscheidungen, Grenzen, Fehlersuche, Spickzettel
 - [docs/KI-PRAXIS.md](docs/KI-PRAXIS.md) – Training und Inferenz mit 6 GB VRAM
@@ -199,15 +219,21 @@ als Reiter · **Win+R** Größe · **Win+O** auf den zweiten Monitor. Alles Weit
 
 ```
 CLAUDE.md          Hinweise für Claude, wenn es das Setup im Projekt ki-setup weiterentwickelt
-install.sh         ein Befehl: Setup holen, ggf. zurücksetzen, Ubuntu aktualisieren, installieren
+install.sh         ein Befehl: Setup holen, ggf. zurücksetzen, Fragen (Claude/Git), Netz, Ubuntu aktualisieren, installieren
 zuruecksetzen      benutztes Ubuntu auf den Stand einer frischen Installation bringen (mit Vorschau)
 setup              Funktionen installieren / entfernen / aktualisieren
 core/lib.sh        Buchführung: jede Änderung außerhalb von ~/.ki/<funktion> landet im Manifest
 core/ui.sh         Menü-Bausteine (gum, mit Notfallmodus)
+core/hardware.sh   Hardware erkennen: Laptop, NVIDIA, WLAN, CPU, RAM – für Vorauswahl, Diagnose und CLAUDE.md
+core/installer-kopf.sh  Kopf der Installer-Datei ki-setup.sh (Prüfsumme, Auspacken, auch über curl | bash)
+core/teilen.py     Setup im Heimnetz anbieten (nur die Adresse mit Zufallscode, höchstens 30 Minuten)
+core/pgp-fingerabdruck  Fingerabdruck von Paketquellen-Schlüsseln prüfen – ohne gpg
 features/<name>/   je Funktion: feature.sh, ihre Vorlagen und Befehle (bin/ki-…)
-tests/run.sh       ~165 Prüfungen: Lint, Installieren→Entfernen ohne Rückstände, Kerker mit bubblewrap,
-                   Git/Pakete/Jobs/Vorlagen/Claude, echte Oberfläche (i3 + urxvt auf virtuellem Bildschirm)
+tests/run.sh       ~230 Prüfungen: Lint, Installieren→Entfernen ohne Rückstände, Kerker mit bubblewrap,
+                   Git/Pakete/Jobs/Vorlagen/Claude, Laptop, Installer-Datei und Heimnetz,
+                   echte Oberfläche (i3 + urxvt auf virtuellem Bildschirm)
 tests/hardware.sh  echte Hardware: GPU und CUDA (auch im Kerker), /dev/nvidia-uvm, Speicher – ohne sudo
-tests/system.sh    echtes Ubuntu 26.04 (debootstrap): Testsuite darin, install.sh per Pipe, remove-all
+tests/system.sh    echtes Ubuntu 26.04 (debootstrap): Testsuite darin, install.sh per Pipe, Installer-Datei
+                   auf frischem System ohne git, remove-all
                    und zuruecksetzen müssen genau den frisch installierten Zustand ergeben
 ```
