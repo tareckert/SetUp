@@ -80,6 +80,24 @@ aktuellen – zwei Fenster teilen sich den Bildschirm. Jedes schließt einzeln (
 **Win+Shift+Q**). **Win+Pfeil** wechselt zwischen ihnen, **Win+E** stellt nebeneinander ↔
 untereinander um. Ein zweites Projekt in PyCharm öffnet ein zweites PyCharm-Fenster.
 
+## 8. Claude Code
+
+Menü → **Claude** (Funktion `claude`):
+
+- **Anmelden (einmalig):** Am Bildschirm erscheint ein QR-Code. Mit dem Handy scannen (Handy im selben
+  WLAN), auf der Seite „Bei Claude anmelden“ tippen, danach den angezeigten Code kopieren, einfügen,
+  senden – fertig, kein Browser am PC, nichts abtippen.
+- **Claude in einem Projekt:** öffnet ein Fenster, in dem Claude im Projekt arbeitet – es sieht nur
+  dieses Projekt, kann dessen Tests laufen lassen und die GPU nutzen. Die `CLAUDE.md` im Projekt erklärt
+  ihm die Umgebung.
+- **Fernsteuerung:** dasselbe, aber bedient aus der Claude-App oder von claude.ai – z. B. vom Sofa aus.
+  Die Sitzung heißt wie das Projekt.
+- **Setup weiterentwickeln:** Claude arbeitet im Projekt `ki-setup` (einer Kopie dieses Setups) und
+  testet dort; übernommen wird erst mit System → Setup aktualisieren.
+
+Claude läuft nur, solange sein Fenster offen ist; die Leiste zeigt es an. Vor einem langen Training
+das Fenster schließen – dann läuft nichts nebenbei.
+
 ## Wenn etwas hakt
 
 Menü → *System* → **Diagnose** prüft alles und sagt, was zu tun ist. Alle Befehle und Tasten:

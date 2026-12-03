@@ -1,0 +1,9 @@
+#!/bin/sh
+# /opt/ki/claude/bin/claude – Claude Code der KI-Workstation (Funktion claude)
+# Einstellungen und Anmeldung in ~/.ki/claude statt ~/.claude; im Kerker setzt ki eigene Pfade.
+# Keine Updates oder Fehlerberichte im Hintergrund (Update: ki claude update). Die Fernsteuerung
+# braucht die Funktions-Abfragen von Claude – darum bewusst NICHT CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC.
+export CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.ki/claude/konfig}"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.ki/claude/cache}"
+export DISABLE_AUTOUPDATER=1 DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1
+exec /opt/ki/claude/current/claude "$@"

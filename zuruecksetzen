@@ -210,8 +210,9 @@ fremd_arch_pakete() {   # Pakete fremder Architekturen (z. B. i386) – die fris
 mapfile -t P_ARCH < <(fremd_arch_pakete)
 schutz_verletzt() {   # schutz_verletzt <entfernte pakete…> → nennt verletzte Grundpakete
     local g
-    for g in $(guard_list); do printf '%s\n' "$@" | grep -qxF -- "$g" && printf '%s ' "$g"; done
-    if printf '%s\n' "$@" | grep -qxF sudo-rs && printf '%s\n' "$@" | grep -qxF sudo; then printf 'sudo '; fi
+    local alle; alle=$(printf '%s\n' "$@")   # kein "| grep -q": mit pipefail kann es Treffer verschlucken
+    for g in $(guard_list); do grep -qxF -- "$g" <<< "$alle" && printf '%s ' "$g"; done
+    if grep -qxF sudo-rs <<< "$alle" && grep -qxF sudo <<< "$alle"; then printf 'sudo '; fi
     return 0
 }
 BAD=$(schutz_verletzt "${P_PKG[@]}")
@@ -230,7 +231,7 @@ done
 for f in /etc/X11/xorg.conf /etc/apparmor.d/*; do
     [ -f "$f" ] && ! owned "$f" && ! behalten "$f" && ! eigen "$f" && P_ETC+=("$f")
 done
-if id -nG "$U" | tr ' ' '\n' | grep -qxE 'sudo|admin'; then   # nur dann sind fremde sudo-Regeln entbehrlich
+if grep -qxE 'sudo|admin' <<< "$(id -nG "$U" | tr ' ' '\n')"; then   # nur dann sind fremde sudo-Regeln entbehrlich
     for f in /etc/sudoers.d/*; do
         [ -f "$f" ] && ! owned "$f" && ! behalten "$f" && ! eigen "$f" && [ "${f##*/}" != README ] &&
             [[ $f != *cloud-init* ]] && P_ETC+=("$f")
@@ -379,7 +380,7 @@ if [ ${#P_ARCH[@]} -gt 0 ]; then
     else warn "Pakete fremder Architekturen blieben: ${P_ARCH[*]}"; fi
 fi
 for a in $(dpkg --print-foreign-architectures); do
-    dpkg-query -W -f='${Architecture}\n' 2>/dev/null | grep -qx "$a" || { dpkg --remove-architecture "$a" && ok "Architektur $a entfernt"; }
+    grep -qx "$a" <<< "$(dpkg-query -W -f='${Architecture}\n' 2>/dev/null)" || { dpkg --remove-architecture "$a" && ok "Architektur $a entfernt"; }
 done
 apt-get update -qq 2>/dev/null
 

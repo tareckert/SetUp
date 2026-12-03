@@ -7,7 +7,10 @@
 #   ./setup remove <name…>      restlos entfernen: Dateien, Zeilen, Dienste, Pakete, Daten
 #   ./setup reinstall <name…>   entfernen und neu installieren (z. B. für die neueste uv-Version)
 #   ./setup files <name>        zeigen, was eine Funktion außerhalb ihres Ordners angelegt hat
-#   ./setup update              Repo aktualisieren (Änderungen vorher zeigen), Funktionen neu anwenden
+#   ./setup update              Neuerungen holen (vorher zeigen) und alle Funktionen neu anwenden – aus dem
+#                               Projekt ~/projects/ki-setup, wenn es das gibt, sonst vom Git-Server (origin)
+#   ./setup projekt             Projekt ki-setup anlegen: hier wird das Setup weiterentwickelt (auch mit Claude)
+#   ./setup sichern [ordner]    Sicherung als eine Datei (git bundle), z. B. auf den USB-Stick
 #   ./setup remove-all          alles entfernen – zurück zum frischen Ubuntu (Projekte bleiben)
 #
 #   --yes        alle Fragen mit der Vorgabe beantworten
@@ -20,7 +23,7 @@ REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 . "$REPO/core/lib.sh"
 
 # Reihenfolge = Installationsreihenfolge (jede Funktion steht hinter allem, was sie braucht)
-ORDER=(basis netz schlank speicher nvidia igpu cuda uv oberflaeche autologin menue pycharm dateien monitor node fernzugriff)
+ORDER=(basis netz schlank speicher nvidia igpu cuda uv oberflaeche autologin menue pycharm claude dateien monitor node fernzugriff)
 
 KEEP=0
 ARGS=()
@@ -28,7 +31,7 @@ for a in "$@"; do
     case $a in
         --yes|-y)    YES=1 ;;
         --keep-data) KEEP=1 ;;
-        -h|--help)   sed -n '2,17p' "$0"; exit 0 ;;
+        -h|--help)   sed -n '2,20p' "$0"; exit 0 ;;
         *)           ARGS+=("$a") ;;
     esac
 done
@@ -285,17 +288,29 @@ do_files() {
     done < "$man"
 }
 
+# Woher Neuerungen kommen: das Projekt ki-setup auf diesem PC (dort entwickelt Claude oder du), sonst origin
+SETUP_PROJEKT="$HOME/projects/ki-setup/code"
+quelle() {
+    if [ -n "${KI_SETUP_QUELLE:-}" ]; then printf '%s\n' "$KI_SETUP_QUELLE"
+    elif [ -d "$SETUP_PROJEKT/.git" ] && [ "$(readlink -f "$SETUP_PROJEKT")" != "$REPO" ]; then printf '%s\n' "$SETUP_PROJEKT"
+    else git -C "$REPO" remote get-url origin 2>/dev/null; fi
+}
 do_update() {
-    local new f inst=()
+    local new f inst=() q
     git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || { err "$REPO ist kein Git-Repo"; return 1; }
-    say "Suche Neuerungen …"
-    git -C "$REPO" fetch -q || { err "Kein Netz oder kein Zugriff auf das Repo"; return 1; }
-    new=$(git -C "$REPO" log --oneline 'HEAD..@{u}' 2>/dev/null)
+    q=$(quelle)
+    [ -n "$q" ] || { err "Keine Quelle für Neuerungen – Setup-Projekt anlegen: ./setup projekt"; return 1; }
+    say "Suche Neuerungen in $q …"
+    git -C "$REPO" fetch -q "$q" HEAD 2>/dev/null || { err "Kein Zugriff auf $q"; return 1; }
+    new=$(git -C "$REPO" log --oneline HEAD..FETCH_HEAD 2>/dev/null)
     if [ -z "$new" ]; then say "Setup ist aktuell."
     else
+        if ! git -C "$REPO" merge-base --is-ancestor HEAD FETCH_HEAD; then
+            err "Hier gibt es Änderungen, die in $q fehlen – erst dort zusammenführen (git -C $REPO log)"; return 1
+        fi
         printf '%sNeu:%s\n' "$C_B" "$C_0"; printf '%s\n' "$new" | sed 's/^/  /'
         ask "Einspielen?" j || return 1
-        git -C "$REPO" pull -q --ff-only || { err "git pull fehlgeschlagen – lokale Änderungen? git -C $REPO status"; return 1; }
+        git -C "$REPO" merge -q --ff-only FETCH_HEAD || { err "Einspielen fehlgeschlagen – lokale Änderungen? git -C $REPO status"; return 1; }
     fi
     for f in "${ORDER[@]}"; do installed "$f" && inst+=("$f"); done
     say "Wende installierte Funktionen erneut an (nur Änderungen werden geschrieben) …"
@@ -304,6 +319,32 @@ do_update() {
     local failed=()
     for f in "${inst[@]}"; do install_one "$f" || failed+=("$f"); done
     finish "${failed[@]}"
+}
+
+do_projekt() {   # Projekt ki-setup: Entwicklungs-Kopie des Setups, Quelle für "setup update"
+    if [ -d "$SETUP_PROJEKT/.git" ]; then say "Setup-Projekt gibt es schon: $SETUP_PROJEKT"
+    else
+        "$REPO/features/basis/bin/ki" clone "$REPO" ki-setup || { err "Projekt ki-setup nicht angelegt"; return 1; }
+        git -C "$SETUP_PROJEKT" remote rename origin installiert 2>/dev/null
+    fi
+    say "So geht es weiter:"
+    note "Ändern und testen im Projekt (Claude: ki claude ki-setup, vom Handy: ki claude fern ki-setup),"
+    note "Tests dort: ki test ki-setup. Übernehmen ins laufende System: ki update (zeigt die neuen Commits vorher)."
+}
+
+do_sichern() {   # git bundle: das ganze Repo mit Verlauf in einer Datei – wiederherstellen: git clone <datei>
+    local ziel=${1:-} src d f
+    if [ -z "$ziel" ]; then
+        for d in /media/ki/*/; do [ -d "$d" ] && [ -w "$d" ] && { ziel=${d%/}; break; }; done
+        [ -n "$ziel" ] || ziel="$HOME/shared_data"
+    fi
+    if [ ! -d "$ziel" ] || [ ! -w "$ziel" ]; then err "Kein beschreibbarer Ordner: $ziel"; return 1; fi
+    src=$REPO; [ -d "$SETUP_PROJEKT/.git" ] && src=$SETUP_PROJEKT
+    f="$ziel/ki-setup-$(date +%Y%m%d-%H%M).bundle"
+    git -C "$src" bundle create "$f" --all >/dev/null 2>&1 || { err "Sicherung fehlgeschlagen"; return 1; }
+    git -C "$src" bundle verify "$f" >/dev/null 2>&1 || { err "Sicherung ist beschädigt: $f"; return 1; }
+    ok "Setup gesichert: $f ($(du -h "$f" | cut -f1), aus $src)"
+    note "Wiederherstellen: git clone $f ~/.ki/system  &&  ~/.ki/system/install.sh"
 }
 
 # Auswahl in der Konsole – ohne gum, funktioniert schon auf dem frischen System
@@ -356,7 +397,7 @@ LOG="$KI_DIR/basis/logs/setup-$(date +%Y%m%d-%H%M%S).log"
 cmd=${1:-select}
 [ $# -gt 0 ] && shift
 case $cmd in
-    list|status|files) ;;
+    list|status|files|quelle|sichern) ;;
     *) exec > >(tee -a "$LOG") 2>&1 ;;
 esac
 case $cmd in
@@ -367,6 +408,9 @@ case $cmd in
     reinstall)  [ $# -gt 0 ] || exit 2; YES=1 KEEP=1 do_remove "$@" && do_install "$@" ;;
     files)      do_files "$@" ;;
     update)     do_update ;;
+    projekt)    do_projekt ;;
+    sichern)    do_sichern "$@" ;;
+    quelle)     quelle ;;
     remove-all)
         REMOVE_ALL=1
         mapfile -t all < <(for f in "${ORDER[@]}"; do if installed "$f" || partial "$f"; then echo "$f"; fi; done)

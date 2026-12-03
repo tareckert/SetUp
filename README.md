@@ -31,25 +31,28 @@ und alles lässt sich einzeln installieren und **restlos** wieder entfernen.
                  Ausschalten
 ```
 
+## Wo das Setup liegt – ohne GitHub
+
+Das Setup lebt auf deinem PC: Im Projekt **`~/projects/ki-setup`** wird es weiterentwickelt (von dir
+oder von Claude, auch vom Handy aus), `~/.ki/system` ist der laufende Stand. **Menü → System → Setup
+aktualisieren** (`ki update`) zeigt die neuen Commits aus dem Projekt und spielt sie ein. Zur Sicherung:
+**Menü → Dateien & USB → Setup sichern** (`ki setup sichern`) schreibt alles mit Verlauf in eine
+Datei auf den USB-Stick. Ein Git-Server ist nicht nötig.
+
 ## Installieren – ein Befehl
 
-**Frisch installiertes Ubuntu Server 26.04 (minimized):** an der Konsole anmelden, Netzwerkkabel
-dran, dann:
+`install.sh` richtet alles ein: fragt einmal nach dem Passwort, legt das Setup nach `~/.ki/system`,
+bringt Ubuntu auf den neuesten Stand, zeigt die Standardauswahl (`n` = selbst auswählen), installiert
+und startet neu – danach geht es direkt ins Menü. Dauer: 15–40 Minuten. Woher das Setup kommt:
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/tareckert/SetUp/main/install.sh | bash
-```
+| Lage | Befehl |
+|---|---|
+| Setup liegt schon auf dem PC (Projekt ki-setup oder `~/.ki/system`) | `~/projects/ki-setup/code/install.sh` |
+| Sicherung auf dem USB-Stick (nach dem Neuinstallieren von Ubuntu) | `git clone /media/STICK/ki-setup-….bundle ~/.ki/system && ~/.ki/system/install.sh` |
+| Erstes Mal, nichts auf dem PC: Claude überträgt es | siehe [Erstes Übertragen per Claude](#erstes-übertragen-per-claude) |
 
-Das Skript fragt einmal nach deinem Passwort, holt das Setup nach `~/.ki/system`, bringt Ubuntu auf
-den neuesten Stand, zeigt die Standardauswahl (`n` = selbst auswählen), installiert alles und startet
-neu – danach geht es direkt ins Menü. Dauer: 15–40 Minuten.
-
-**Schon benutztes Ubuntu (auch mit einer älteren Fassung dieses Setups) – erst wie frisch machen,
-dann einrichten:**
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/tareckert/SetUp/main/install.sh | bash -s -- --zuruecksetzen
-```
+**Schon benutztes Ubuntu – erst wie frisch machen, dann einrichten:** dieselben Befehle mit
+`--zuruecksetzen`, z. B. `~/projects/ki-setup/code/install.sh --zuruecksetzen`.
 
 Vorher zeigt es genau an, was verschwindet, und wartet, bis du `ZURUECKSETZEN` eintippst. Entfernt
 werden fremde Pakete und Paketquellen, Dienste, Einstellungen und Reste in `/etc`, `/opt`,
@@ -60,8 +63,31 @@ Nur ansehen, ohne etwas zu ändern: `sudo ~/.ki/system/zuruecksetzen --vorschau`
 Bitte direkt am PC starten (nicht per SSH, nicht aus der Oberfläche: dort erst Strg+Alt+F2).
 
 Weitere Optionen: `--auswahl` (Funktionen selbst wählen), `--ja` (keine Rückfragen),
-`--kein-neustart`, beim Zurücksetzen `--projekte-loeschen`, `--ssh-behalten` – alles in
-`install.sh --help`.
+`--kein-neustart`, `--quelle <ordner|bundle>`, beim Zurücksetzen `--projekte-loeschen`,
+`--ssh-behalten` – alles in `install.sh --help`. Auf einem schon eingerichteten System spielt
+`install.sh` den neuen Stand ein und bietet neue Funktionen (z. B. `claude`) an.
+
+### Erstes Übertragen per Claude
+
+Solange das Setup noch nicht auf dem PC liegt, holt Claude es über die Fernsteuerung (Remote Control)
+dorthin – einmalig, danach erledigt das die Funktion `claude` alles selbst.
+
+1. **Claude Code installieren** (offizielles Skript; landet vorerst in `~/.local`, die Funktion
+   `claude` räumt das später auf): `curl -fsSL https://claude.ai/install.sh | bash`
+2. **Anmelden, ohne den langen Link abzutippen** – mit einer SSH-App auf dem Handy (z. B. Termius,
+   JuiceSSH): am PC `sudo apt install -y openssh-server`, in der App mit `tb@<IP des PCs>` verbinden
+   (IP: `hostname -I`), dort `~/.local/bin/claude auth login`. Den Link in der App antippen, im Handy-Browser
+   anmelden, den Code kopieren und in der App einfügen. Danach darf SSH wieder weg:
+   `sudo apt purge -y openssh-server`.
+3. **Fernsteuerung starten:**
+   `mkdir -p ~/projects/ki-setup/code && cd ~/projects/ki-setup/code && git init -q && ~/.local/bin/claude remote-control`
+   (die Frage „Trust …?“ mit `y` beantworten).
+4. In der Claude-Sitzung (Handy oder claude.ai) Bescheid geben: Claude verbindet sich mit dem Ordner
+   und legt das Setup samt Verlauf hinein.
+5. Fernsteuerung mit Strg+C beenden, dann `~/projects/ki-setup/code/install.sh` – übernimmt auch
+   die Anmeldung aus Schritt 2 (kein zweites Anmelden).
+
+Später geht das Anmelden ganz ohne SSH: **Menü → Claude → Anmelden** zeigt einen QR-Code fürs Handy.
 
 ### Ubuntu installieren (vorher)
 
@@ -74,15 +100,14 @@ Ubuntu-Partition formatiert. (Beim Zurücksetzen statt Neuinstallation bleiben P
    - Speicher: *Benutzerdefiniert* → die bisherige Ubuntu-Partition als **ext4** formatieren, Einhängepunkt `/`.
      Die EFI-Partition als `/boot/efi` nutzen, **nicht** formatieren. Windows-Partitionen nicht anfassen.
    - Rechnername `tserv`, Benutzer `tb`; **OpenSSH nicht nötig**; keine Snaps
-2. Nach dem Neustart anmelden und den Befehl von oben eingeben.
+2. Nach dem Neustart anmelden, Setup vom USB-Stick holen (Tabelle oben) und `install.sh` starten.
 3. Alte Projekte zurückholen: Menü → *Dateien & USB* → USB-Stick einbinden, dann
    *Neues Projekt* → *Vorhandenen Ordner übernehmen*.
 4. Wie alles zusammenspielt: Menü → *Hilfe & Erste Schritte* (auch hier:
    [docs/ERSTE-SCHRITTE.md](docs/ERSTE-SCHRITTE.md)).
 
-Ohne Internet bei der Einrichtung: Repo per USB-Stick nach `~/.ki/system` kopieren
-(`sudo mount /dev/sdb1 /mnt && cp -r /mnt/SetUp ~/.ki/system && sudo umount /mnt`) und
-`~/.ki/system/install.sh` starten – für die Pakete braucht es dann aber doch Netz.
+USB-Stick auf der frischen Konsole einhängen: `sudo mount /dev/sdb1 /mnt` (Gerät: `lsblk`), danach
+`sudo umount /mnt`. Für die Pakete braucht die Installation Internet.
 
 Windows startest du über das Boot-Menü der Firmware (ASRock: **F11** beim Einschalten), falls es im
 GRUB-Menü fehlt – am Bootloader ändert dieses Setup nichts.
@@ -101,6 +126,7 @@ GRUB-Menü fehlt – am Bootloader ändert dieses Setup nichts.
 | `autologin` | ja | ohne Passwort direkt ins Menü |
 | `menue` | ja | Textmenü mit Einstellungen; Ausschalten und CPU-Modus ohne Passwort |
 | `pycharm` | ja | PyCharm, im Kerker gestartet |
+| `claude` | ja | Claude Code im Projekt-Kerker und per Fernsteuerung vom Handy; Anmelden per QR-Code |
 | `dateien` | ja | Dateimanager (Midnight Commander) und USB-Sticks |
 | `monitor` | ja | nvtop (GPU) und htop (CPU/RAM) |
 | `igpu` | nein | Bildschirm über die Intel-Grafik – volles VRAM für CUDA (Monitor ans Mainboard) |
@@ -143,6 +169,9 @@ danach ist das System wieder genau wie frisch installiert (im Systemtest mit ech
 | Dateien, USB-Stick | Dateien & USB | `ki dateien` (Win+D), `ki usb` |
 | Bildschirm, Skalierung, Tastatur | Einstellungen | – |
 | Platz freimachen | Projekte verwalten | `ki list --size`, `ki clean bilder` |
+| Claude im Projekt / vom Handy steuern | Claude → Claude in einem Projekt / Fernsteuerung | `ki claude bilder`, `ki claude fern bilder` |
+| Tests des Projekts (mit GPU) | Projekte verwalten → Projekt → Tests ausführen | `ki test bilder` |
+| Setup sichern (USB) | Dateien & USB → Setup sichern | `ki setup sichern` |
 | Etwas stimmt nicht | System → Diagnose | `ki doctor` |
 | Setup aktualisieren | System → Setup aktualisieren | `ki update` |
 
@@ -169,14 +198,16 @@ als Reiter · **Win+R** Größe · **Win+O** auf den zweiten Monitor. Alles Weit
 ## Aufbau des Repos
 
 ```
+CLAUDE.md          Hinweise für Claude, wenn es das Setup im Projekt ki-setup weiterentwickelt
 install.sh         ein Befehl: Setup holen, ggf. zurücksetzen, Ubuntu aktualisieren, installieren
 zuruecksetzen      benutztes Ubuntu auf den Stand einer frischen Installation bringen (mit Vorschau)
 setup              Funktionen installieren / entfernen / aktualisieren
 core/lib.sh        Buchführung: jede Änderung außerhalb von ~/.ki/<funktion> landet im Manifest
 core/ui.sh         Menü-Bausteine (gum, mit Notfallmodus)
 features/<name>/   je Funktion: feature.sh, ihre Vorlagen und Befehle (bin/ki-…)
-tests/run.sh       ~140 Prüfungen: Lint, Installieren→Entfernen ohne Rückstände, Kerker mit bubblewrap,
-                   Git/Pakete/Jobs/Vorlagen, echte Oberfläche (i3 + urxvt auf virtuellem Bildschirm)
+tests/run.sh       ~165 Prüfungen: Lint, Installieren→Entfernen ohne Rückstände, Kerker mit bubblewrap,
+                   Git/Pakete/Jobs/Vorlagen/Claude, echte Oberfläche (i3 + urxvt auf virtuellem Bildschirm)
+tests/hardware.sh  echte Hardware: GPU und CUDA (auch im Kerker), /dev/nvidia-uvm, Speicher – ohne sudo
 tests/system.sh    echtes Ubuntu 26.04 (debootstrap): Testsuite darin, install.sh per Pipe, remove-all
                    und zuruecksetzen müssen genau den frisch installierten Zustand ergeben
 ```

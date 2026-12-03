@@ -166,6 +166,14 @@ running_jobs() {
         [ "$(job_state "$1" "$id")" = "läuft" ] && printf '%s\n' "$id"
     done
 }
+claude_laeuft() {   # gibt "projekt[, …]" aus, wenn Claude oder die Fernsteuerung gerade läuft
+    local f p m pid out=""
+    for f in "$KI_RUN"/claude-*; do
+        pid=${f##*-}; kill -0 "$pid" 2>/dev/null || continue
+        read -r p m < "$f"; out+="${out:+, }$p"; [ "$m" = fern ] && out+=" (Fernsteuerung)"
+    done
+    [ -n "$out" ] && printf '%s\n' "$out"
+}
 project_busy() {   # läuft PyCharm oder ein Job in diesem Projekt?
     grep -qxF -- "$1" <<< "$(ide_projects)" && return 0
     [ -n "$(running_jobs "$1")" ]
@@ -203,6 +211,16 @@ kerker_build() {
     done
     git_prepare
     [ -d "$KI_GIT" ] && KERKER+=(--bind "$KI_GIT" "$H/.config/git" --setenv GIT_CONFIG_GLOBAL "$H/.config/git/config")
+    # Claude Code (Funktion claude): Anmeldung und Einstellungen gemeinsam, Verlauf und Datei-Sicherungen
+    # im Projekt – so verschwindet mit dem Projekt auch alles, was Claude darin getan hat
+    if [ -d "$KI_DIR/claude/konfig" ]; then
+        mkdir -p "$P/.ki/claude/verlauf" "$P/.ki/claude/dateien" \
+                 "$KI_DIR/claude/konfig/projects" "$KI_DIR/claude/konfig/file-history"
+        KERKER+=(--bind "$KI_DIR/claude/konfig" "$H/.config/claude"
+                 --bind "$P/.ki/claude/verlauf" "$H/.config/claude/projects"
+                 --bind "$P/.ki/claude/dateien" "$H/.config/claude/file-history"
+                 --setenv CLAUDE_CONFIG_DIR "$H/.config/claude")
+    fi
     [ -d "$KI_SHARED" ] && KERKER+=(--ro-bind "$KI_SHARED" "$H/shared_data")
 
     if [ -n "${DISPLAY:-}" ]; then
@@ -471,8 +489,10 @@ cmd_new() {
     new_skeleton "$name" "$prof" "$py"
     P=$(proj_dir "$name")
     [ -f "$REPO/features/basis/templates/common/gitignore" ] && cp "$REPO/features/basis/templates/common/gitignore" "$P/code/.gitignore"
+    # Hinweise für Claude (Kerker, Hardware, Tests) – eine eigene CLAUDE.md der Vorlage geht vor
+    [ -f "$REPO/features/basis/templates/common/CLAUDE.md" ] && cp "$REPO/features/basis/templates/common/CLAUDE.md" "$P/code/CLAUDE.md"
     cp -r "$tdir/." "$P/code/" && rm -f "$P/code/profil" "$P/code/beschreibung"
-    sed -i "s/@NAME@/$name/g" "$P/code/README.md" "$P/code/package.json" 2>/dev/null
+    sed -i "s/@NAME@/$name/g" "$P/code/README.md" "$P/code/package.json" "$P/code/CLAUDE.md" 2>/dev/null
     if command -v git >/dev/null 2>&1; then
         git -C "$P/code" init -q -b main 2>/dev/null || git -C "$P/code" init -q
     fi
@@ -633,6 +653,20 @@ cmd_shell() {
     kerker_run "$name" shell "$@"
 }
 
+# Tests des Projekts im Kerker: pytest, wenn installiert, sonst unittest; Node: npm test
+cmd_test() {
+    local name=${1:-} c; need_project "$name"; shift
+    c="$(proj_dir "$name")/code"
+    prepare_project "$name" || die "Projekt '$name' konnte nicht vorbereitet werden."
+    if [ -x "$c/tests/run.sh" ]; then set -- ./tests/run.sh "$@"
+    elif [ -f "$c/package.json" ]; then set -- npm test "$@"
+    elif [ -x "$c/.venv/bin/pytest" ]; then set -- python -m pytest -q "$@"
+    elif [ -d "$c/tests" ]; then set -- python -m unittest discover -s tests -t . -v "$@"
+    else die "Keine Tests in '$name' – lege code/tests/test_*.py an (Vorlage: ki new … legt eins an)."; fi
+    info "Tests in '$name': $*"
+    kerker_run "$name" shell "$@"
+}
+
 # Pakete ins Projekt installieren (braucht Internet). Ohne Paketnamen: requirements.txt bzw. pyproject.toml
 cmd_pakete() {
     local name=${1:-} a
@@ -688,6 +722,7 @@ cmd_run() {
     printf '%s\n' "$label" > "$dir/$id.cmd"
     setsid -f "$SELF" _job "$name" "$id" "$@" </dev/null >"$dir/$id.log" 2>&1
     info "Job $id läuft im Hintergrund (auch nach dem Abmelden)."
+    claude_laeuft && say_hint "Hinweis: Claude läuft noch ($(claude_laeuft)) – für volle Leistung das Fenster schließen."
     say_hint "Log:   ki logs $name"
     say_hint "Stopp: ki stop $name $id"
 }
@@ -926,6 +961,7 @@ cmd_status() {
     printf '%sSSD%s    ' "$C_B" "$C_0"; df -h --output=avail,size / | awk 'NR==2 {print $1 " frei von " $2}'
     printf '%sCPU%s    Modus %s · Last %s\n' "$C_B" "$C_0" "$(power_mode)" "$(cut -d' ' -f1-3 /proc/loadavg)"
     while read -r s p; do printf '%sIDE%s    Fenster %s: %s\n' "$C_B" "$C_0" "$s" "$p"; done < <(ide_list)
+    s=$(claude_laeuft) && printf '%sClaude%s %s\n' "$C_B" "$C_0" "$s"
     for n in $(projects); do
         for id in $(running_jobs "$n"); do
             printf '%sJob%s    %s %s: %s\n' "$C_B" "$C_0" "$n" "$id" "$(head -c 60 "$(job_dir "$n")/$id.cmd")"
@@ -999,6 +1035,18 @@ cmd_doctor() {
     lst=""; for e in $(projects); do is_old_layout "$e" && lst+="$e "; done
     [ -n "$lst" ] && { sect "Projekte"; hint "Altes Layout (Code ohne code/-Ordner): $lst" "ki umstellen --alle"; }
 
+    if has claude; then
+        sect "Claude Code"
+        if [ -x /opt/ki/claude/bin/claude ]; then
+            ok "Claude Code $(readlink /opt/ki/claude/current 2>/dev/null) (/opt/ki/claude)"
+            if timeout 15 /opt/ki/claude/bin/claude auth status >/dev/null 2>&1; then ok "angemeldet"
+            else hint "nicht angemeldet" "Menü → Claude → Anmelden (QR-Code fürs Handy)"; fi
+        else bad "Claude Code fehlt unter /opt/ki/claude" "ki claude update"; fi
+        v=$(claude_laeuft) && hint "läuft gerade: $v" "vor langen Trainings das Fenster schließen"
+    fi
+    [ -e "$HOME/.claude" ] || [ -e "$HOME/.local/share/claude" ] &&
+        hint "Von Hand installiertes Claude Code in ~/.claude bzw. ~/.local" "ki setup install claude – übernimmt die Anmeldung und räumt auf"
+
     sect "Git"
     if v=$(git config --global user.name 2>/dev/null) && [ -n "$v" ]; then ok "Commits als $v <$(git config --global user.email 2>/dev/null)>"
     else hint "Kein Name für Git-Commits" "Menü → Einstellungen → Git, oder ki git name \"Vorname Nachname\" mail@beispiel.de"; fi
@@ -1052,8 +1100,8 @@ cmd__state() {
     printf 'ide=%s\nlast=%s\njobs=%s\npower=%s\nfeatures=%s\nprojects=%s\nws_menu=%s\nws_ide=%s\nws_extra=%s\nrepo=%s\n' \
         "$(ide_projects | paste -sd, -)" "$last" "$jobs" "$(power_mode)" "$feats" "$KI_PROJECTS" \
         "$KI_WS_MENU" "$KI_WS_IDE" "$KI_WS_EXTRA" "$REPO"
-    printf 'pycharm_neu=%s\ngit_name=%s\n' "$([ -e "$KI_PC/.gestartet" ] && echo 0 || echo 1)" \
-        "$(git config --global user.name 2>/dev/null)"
+    printf 'pycharm_neu=%s\ngit_name=%s\nclaude=%s\n' "$([ -e "$KI_PC/.gestartet" ] && echo 0 || echo 1)" \
+        "$(git config --global user.name 2>/dev/null)" "$(claude_laeuft)"
 }
 cmd__jobcmd() { cat "$(job_dir "$1")/$2.cmd" 2>/dev/null; }
 cmd__lastcmd() {   # letzter Job-Befehl, sonst ein Vorschlag aus den Dateien des Projekts
@@ -1076,7 +1124,7 @@ feature_cmd() {   # gibt den Pfad eines Funktions-Befehls aus, wenn die Funktion
 }
 cmd__commands() {
     local f
-    echo "new clone import open shell terminal pakete run jobs logs stop jupyter list clean rm mv umstellen git status doctor power setup update help"
+    echo "new clone import open shell terminal pakete test run jobs logs stop jupyter list clean rm mv umstellen git status doctor power setup update help"
     for f in "$REPO"/features/*/bin/ki-*; do
         has "$(basename "$(dirname "$(dirname "$f")")")" && basename "$f" | sed 's/^ki-//'
     done
@@ -1094,6 +1142,7 @@ ${C_B}Projekte${C_0}
   ki shell <name> [befehl…]   Terminal/Befehl im Kerker, ohne IDE (spart 1,5–2 GB RAM)
   ki terminal [name]          dasselbe im eigenen Fenster neben dem aktuellen (Win+T)
   ki pakete <name> [paket…]   Pakete installieren (ohne Namen: requirements.txt)
+  ki test <name>              Tests des Projekts (code/tests) im Kerker – mit GPU
   ki list [--size]   ki clean <name> [ordner…] | --all   ki mv <alt> <neu>   ki rm <name>
   ki umstellen <name> | --alle   Projekt aus der ersten Fassung (Code ohne code/-Ordner) umziehen
   Eigene Vorlagen: Ordner nach ~/.ki/basis/vorlagen/<name>/ legen (optional Dateien "profil": ml|py|node
@@ -1118,6 +1167,8 @@ EOF
     has dateien && echo "  ki dateien [ordner]   ki usb   Dateimanager, USB-Sticks"
     has monitor && echo "  ki top [cpu]                GPU-/CPU-Monitor"
     has pycharm && echo "  ki pycharm update|versionen|aufraeumen|speicher <MB>"
+    has claude && echo "  ki claude [projekt]  ki claude fern <projekt>  ki claude anmelden|status|update"
+    echo "  ki setup projekt | sichern [ordner]   Setup weiterentwickeln (Projekt ki-setup), als Datei sichern"
     cat <<EOF
 
 ${C_B}Tasten${C_0} (Win = Super-Taste – Alt bleibt für PyCharm frei)
@@ -1150,6 +1201,7 @@ case $cmd in
     open)            cmd_open "$@" ;;
     shell|sh)        cmd_shell "$@" ;;
     pakete|pip)      cmd_pakete "$@" ;;
+    test|tests)      cmd_test "$@" ;;
     git)             cmd_git "$@" ;;
     _pycharm_hinweis) cmd__pycharm_hinweis ;;
     terminal|term)   cmd_terminal "$@" ;;

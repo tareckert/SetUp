@@ -24,11 +24,11 @@ print(linux["link"], linux.get("checksumLink", ""))' 2>/dev/null
 }
 
 install() {
-    local src=${1:-} sum="" tmp file top want have
+    local src=${1:-} sum="" file top want have
     if pgrep -u "$(id -u)" -f "$BASE/" >/dev/null 2>&1; then die "Erst PyCharm schließen."; fi
     mkdir -p "$HOME/.ki/pycharm"
     tmp=$(mktemp -d "$HOME/.ki/pycharm/download.XXXXXX") || die "Kein Platz für den Download"
-    trap 'rm -rf "$tmp"' EXIT
+    trap 'rm -rf "${tmp:-}"' EXIT   # global, damit die Aufräum-Falle es am Ende noch kennt
     if [ -z "$src" ]; then
         info "Frage aktuelle Version bei JetBrains ab …"
         read -r src sum < <(latest)

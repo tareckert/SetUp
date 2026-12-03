@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # install.sh – die KI-Workstation auf Ubuntu Server (minimized) mit einem Befehl einrichten
 #
-# Frisch installiertes Ubuntu (nach dem ersten Anmelden auf der Konsole):
-#   curl -fsSL https://raw.githubusercontent.com/tareckert/SetUp/main/install.sh | bash
+# Das Setup liegt auf dem PC (Projekt ki-setup), auf einem USB-Stick (ki setup sichern) oder auf einem
+# Git-Server. Dieses Skript übernimmt es von dort, wo es selbst liegt:
+#   ~/projects/ki-setup/code/install.sh                frisches oder schon eingerichtetes Ubuntu
+#   ~/projects/ki-setup/code/install.sh --zuruecksetzen benutztes Ubuntu erst auf frischen Stand bringen
 #
-# Schon benutztes Ubuntu – erst auf den Stand einer frischen Installation bringen, dann einrichten:
-#   curl -fsSL https://raw.githubusercontent.com/tareckert/SetUp/main/install.sh | bash -s -- --zuruecksetzen
+# Von einer Sicherung auf dem USB-Stick (nach dem Neuinstallieren von Ubuntu):
+#   git clone /media/STICK/ki-setup-….bundle ~/.ki/system && ~/.ki/system/install.sh
 #
 # Liegt das Setup schon in ~/.ki/system:  ~/.ki/system/install.sh [Optionen]
+#   --quelle <x>          woher das Setup kommt: Git-Adresse, Ordner oder .bundle-Datei
 #   --zuruecksetzen       vorher alles entfernen, was nicht zur frischen Installation gehört (zeigt alles
 #                         an und fragt einmal; Projekte und Datensätze bleiben – siehe ./zuruecksetzen --help)
 #   --auswahl             Funktionen selbst auswählen statt der Standardauswahl
@@ -21,12 +24,14 @@
 set -uo pipefail
 
 main() {
-    local repo_url=${KI_REPO_URL:-https://github.com/tareckert/SetUp} branch=${KI_BRANCH:-main}
+    local repo_url=${KI_REPO_URL:-https://github.com/tareckert/SetUp} branch=${KI_BRANCH:-}
     local ziel="$HOME/.ki/system" reset=0 auswahl=0 funktionen="" ja=0 neustart=1 src="" self a
     local zs_args=() orig_args=("$@")
     while [ $# -gt 0 ]; do
         case $1 in
             --zuruecksetzen)      reset=1 ;;
+            --quelle)             [ $# -ge 2 ] || die "--quelle braucht einen Pfad oder eine Adresse"
+                                  repo_url=$2; [ -e "$2" ] && repo_url=$(readlink -f "$2"); shift ;;
             --auswahl)            auswahl=1 ;;
             --funktionen)         [ $# -ge 2 ] || die "--funktionen braucht eine Liste"; funktionen=$2; shift ;;
             --ja|--yes|-y)        ja=1 ;;
@@ -76,8 +81,16 @@ main() {
             export KI_UEBERNEHMEN=git
         fi
         if [ -f "$ziel/setup" ] && git -C "$ziel" rev-parse --git-dir >/dev/null 2>&1; then
-            say "Setup ist schon da – hole Neuerungen …"
-            git -C "$ziel" pull -q --ff-only || warn "Aktualisieren ging nicht (lokale Änderungen?) – nehme den vorhandenen Stand."
+            # Neuerungen von dort, wo dieses Skript liegt (z. B. Projekt ki-setup oder USB-Stick), sonst vom Git-Server
+            if [ -n "$src" ] && git -C "$src" rev-parse --git-dir >/dev/null 2>&1; then
+                say "Setup ist schon da – übernehme den Stand aus $src …"
+                if ! { git -C "$ziel" fetch -q "$src" HEAD && git -C "$ziel" merge -q --ff-only FETCH_HEAD; }; then
+                    warn "Übernehmen ging nicht (eigene Änderungen in $ziel?) – nehme den vorhandenen Stand."
+                fi
+            else
+                say "Setup ist schon da – hole Neuerungen …"
+                git -C "$ziel" pull -q --ff-only || warn "Aktualisieren ging nicht (offline? lokale Änderungen?) – nehme den vorhandenen Stand."
+            fi
         else
             if [ -e "$ziel" ]; then
                 mv "$ziel" "$ziel.alt-$(date +%Y%m%d-%H%M%S)" && note "Vorhandenes $ziel beiseitegelegt"
@@ -88,8 +101,9 @@ main() {
                 git clone -q "$src" "$ziel" 2>/dev/null || cp -a "$src" "$ziel" || die "Kopieren nach $ziel fehlgeschlagen"
                 a=$(git -C "$src" remote get-url origin 2>/dev/null) && git -C "$ziel" remote set-url origin "$a" 2>/dev/null
             else
-                say "Lade das Setup ($repo_url) …"
-                git clone -q -b "$branch" "$repo_url" "$ziel" || die "git clone fehlgeschlagen – Internet?"
+                say "Hole das Setup ($repo_url) …"
+                git clone -q ${branch:+-b "$branch"} "$repo_url" "$ziel" ||
+                    die "Setup nicht erhalten (Internet? Adresse?). Von einer Sicherung: install.sh --quelle <datei.bundle>"
             fi
         fi
         [ -f "$ziel/install.sh" ] || die "$ziel/install.sh fehlt – Repo unvollständig?"
@@ -124,6 +138,14 @@ main() {
     elif [ $inst = 1 ]; then
         say "Schon eingerichtet – wende das aktuelle Setup an."
         YES=1 "$ziel/setup" update || warn "Aktualisieren unvollständig"
+        # Neue Funktionen der Standardauswahl (z. B. claude) anbieten
+        local neu=()
+        while read -r f _; do
+            [ "$(standard "$ziel" "$f")" = 1 ] && [ ! -e "$HOME/.ki/$f/.installed" ] && neu+=("$f")
+        done < <("$ziel/setup" list | sed 1d)
+        if [ ${#neu[@]} -gt 0 ] && { [ $ja = 1 ] || frage "Neue Funktionen: ${neu[*]} – installieren?" j; }; then
+            YES=1 "$ziel/setup" install "${neu[@]}" || warn "Nicht alles installiert – erneut: ki setup"
+        fi
     elif [ $auswahl = 1 ]; then
         "$ziel/setup" || warn "Nicht alles installiert"
     else
@@ -164,6 +186,6 @@ standard() {   # standard <repo> <funktion> → 1, wenn sie zur Standardauswahl 
     ( DEFAULT=0; # shellcheck source=/dev/null
       . "$1/features/$2/feature.sh" 2>/dev/null; echo "$DEFAULT" )
 }
-hilfe() { sed -n '2,21p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null | sed 's/^# \{0,1\}//'; }
+hilfe() { sed -n '2,25p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null | sed 's/^# \{0,1\}//'; }
 
 main "$@"

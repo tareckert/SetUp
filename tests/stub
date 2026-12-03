@@ -90,6 +90,9 @@ case $name in
                 cp "$fix/uv.tgz" "$out" ;;
             *astral-sh/uv/*.sha256)
                 (cd "$fix" && printf '%s  uv-x86_64-unknown-linux-gnu.tar.gz\n' "$(sha256sum uv.tgz | cut -d' ' -f1)") > "$out" ;;
+            *claude.ai/install.sh)   # Schein-Installer: legt das Schein-Programm wie das echte Skript ab
+                printf '#!/bin/sh\nmkdir -p "$HOME/.local/share/claude/versions"\ncp "%s" "$HOME/.local/share/claude/versions/9.9.9"\n' \
+                    "${STUB_CLAUDE:?}" > "$out" ;;
             *data.services.jetbrains.com*)
                 echo '{"PCP":[{"downloads":{"linux":{"link":"https://download.example/pycharm-2099.1.tar.gz","checksumLink":"https://download.example/pycharm-2099.1.tar.gz.sha256"}}}]}' ;;
             *pycharm-2099.1.tar.gz)

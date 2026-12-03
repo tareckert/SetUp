@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# ki claude – Claude Code im Kerker eines Projekts, Fernsteuerung und Anmeldung
+#
+#   ki claude [projekt]              Claude im Projekt (eigenes Fenster in der Oberfläche)
+#   ki claude fern <projekt>         Fernsteuerung (Remote Control): das Projekt aus der Claude-App
+#                                    oder von claude.ai bedienen – läuft, bis du das Fenster schließt
+#   ki claude anmelden               per Handy anmelden (QR-Code), ohne Browser am PC
+#   ki claude status | abmelden
+#   ki claude update [datei]         neue Version (oder eine Programmdatei vom USB-Stick)
+#   ki claude versionen | aufraeumen
+#
+# Claude läuft wie Terminal und Jobs im Kerker des Projekts: es sieht nur dieses Projekt (Code in ~/code),
+# alles, was es anlegt, landet im Projektordner. Anmeldung und Einstellungen teilen sich alle Projekte
+# (~/.ki/claude/konfig), der Gesprächsverlauf liegt im Projekt (.ki/claude). Es läuft nur, solange das
+# Fenster offen ist – kein Dienst, keine Updates im Hintergrund.
+set -uo pipefail
+shopt -s nullglob
+SELF=$(readlink -f "${BASH_SOURCE[0]}")
+REPO=$(cd "${SELF%/*}/../../.." && pwd)
+KI="$REPO/features/basis/bin/ki"
+KI_ROOT=${KI_ROOT:-}
+SUDO=${SUDO-sudo}
+BASE="$KI_ROOT/opt/ki/claude"
+CLAUDE=${KI_CLAUDE_BIN:-/opt/ki/claude/bin/claude}
+KI_RUN="${XDG_RUNTIME_DIR:-/tmp/ki-$(id -u)}/ki"
+die()  { printf '✘ %s\n' "$*" >&2; exit 1; }
+info() { printf '› %s\n' "$*"; }
+hint() { printf '  \e[2m%s\e[0m\n' "$*"; }
+has()  { [ -f "$HOME/.ki/$1/.installed" ]; }
+
+# ------------------------------------------------------------------ Programm
+programm_holen() {   # programm_holen [programmdatei] – ohne Datei: offizielle Installation in einen Wegwerf-Ordner, Programm übernehmen
+    local src=${1:-} v b
+    mkdir -p "$HOME/.ki/claude"
+    tmp=$(mktemp -d "$HOME/.ki/claude/download.XXXXXX") || die "Kein Platz für den Download"
+    trap 'rm -rf "${tmp:-}"' EXIT   # global, damit die Aufräum-Falle es am Ende noch kennt
+    if [ -z "$src" ]; then
+        # Von Hand installierte Kopie (curl … | bash) gibt es schon? Dann kein Download nötig
+        for b in "$HOME"/.local/share/claude/versions/*; do [ -x "$b" ] && [ -f "$b" ] && src=$b; done
+    fi
+    if [ -z "$src" ]; then
+        info "Lade Claude Code (offizielles Installationsskript von claude.ai) …"
+        curl -fsSL --max-time 60 https://claude.ai/install.sh -o "$tmp/install.sh" ||
+            die "Download fehlgeschlagen (offline?). Programmdatei vom USB-Stick: ki claude update <datei>"
+        # Das Skript legt alles unter $HOME ab – hier ein Wegwerf-Home, übernommen wird nur das Programm
+        if ! HOME="$tmp/home" bash "$tmp/install.sh" >"$tmp/install.log" 2>&1; then
+            tail -n 5 "$tmp/install.log" >&2; die "Installation fehlgeschlagen"
+        fi
+        for b in "$tmp"/home/.local/share/claude/versions/*; do [ -f "$b" ] && src=$b; done
+        [ -n "$src" ] || die "Das Installationsskript hat kein Programm abgelegt (Log: $tmp/install.log)"
+    fi
+    [ -f "$src" ] || die "Datei nicht gefunden: $src"
+    cp "$src" "$tmp/claude" && chmod +x "$tmp/claude"
+    v=$(HOME="$tmp/home" "$tmp/claude" --version 2>/dev/null | awk 'NR == 1 {print $1}')
+    [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || die "Kein Claude-Code-Programm: $src"
+    if [ -x "$BASE/$v/claude" ]; then info "Version $v ist schon da"
+    else $SUDO install -D -m 0755 "$tmp/claude" "$BASE/$v/claude" || die "kann $BASE/$v nicht anlegen"; fi
+    $SUDO ln -sfn "$v" "$BASE/current" || die "kann current nicht setzen"
+    info "Claude Code $v in /opt/ki/claude/$v"
+    local all=("$BASE"/[0-9]*/)
+    [ ${#all[@]} -gt 1 ] && hint "Ältere Versionen entfernen: ki claude aufraeumen"
+    return 0
+}
+versionen() {
+    local cur d; cur=$(readlink "$BASE/current" 2>/dev/null)
+    for d in "$BASE"/[0-9]*/; do
+        d=${d%/}; d=${d##*/}
+        if [ "$d" = "$cur" ]; then printf '  %s  (aktuell)\n' "$d"; else printf '  %s\n' "$d"; fi
+    done
+}
+aufraeumen() {
+    local cur d n=0; cur=$(readlink "$BASE/current" 2>/dev/null)
+    [ -n "$cur" ] || die "Keine aktuelle Version gesetzt"
+    for d in "$BASE"/[0-9]*/; do
+        d=${d%/}; [ "${d##*/}" = "$cur" ] && continue
+        $SUDO rm -rf "$d" && n=$((n + 1)) && info "entfernt: ${d##*/}"
+    done
+    [ $n = 0 ] && info "Keine alten Versionen."
+    return 0
+}
+
+# ------------------------------------------------------------------ Anmeldung
+angemeldet() { "$CLAUDE" auth status >/dev/null 2>&1; }
+need_login() {
+    angemeldet && return 0
+    printf 'Claude Code ist noch nicht angemeldet.\n'
+    if [ -t 0 ]; then
+        read -r -p "Jetzt per Handy anmelden? [J/n] " a
+        [[ ${a:-j} =~ ^[jJyY] ]] && anmelden && return 0
+    fi
+    die "Erst anmelden: ki claude anmelden"
+}
+anmelden() {
+    [ -x "$CLAUDE" ] || die "Claude Code fehlt: ki setup install claude"
+    KI_CLAUDE_BIN=$CLAUDE python3 "$REPO/features/claude/ki-claude-anmelden" "$@"
+}
+
+# ------------------------------------------------------------------ Im Projekt
+waehle_projekt() {   # Projekt auswählen (gum, sonst nummeriert)
+    local rows=() n
+    # shellcheck source=core/ui.sh
+    . "$REPO/core/ui.sh"
+    while IFS= read -r n; do rows+=("$n"); done < <("$KI" _projects 2>/dev/null)
+    [ ${#rows[@]} -gt 0 ] || die "Noch keine Projekte – ki new <name> oder im Menü \"Neues Projekt\"."
+    printf '%s\n' "${rows[@]}" | ui_filter "Claude in welchem Projekt? (tippen filtert)"
+}
+# Läuft im aktuellen Terminal: Claude im Kerker; die Laufzeitdatei zeigt der Leiste, dass Claude läuft
+hier() {   # hier <claude|fern> <projekt> [argumente…]
+    local mode=$1 p=$2 rc; shift 2
+    need_login
+    mkdir -p "$KI_RUN"; LAUF="$KI_RUN/claude-$$"
+    printf '%s %s\n' "$p" "$mode" > "$LAUF"
+    trap 'rm -f "${LAUF:-}"' EXIT
+    if [ "$mode" = fern ]; then
+        printf '\e[1mFernsteuerung für %s\e[0m – so verbindest du dich:\n' "$p"
+        hint "Claude-App oder claude.ai → Code → die Sitzung \"$p · $(hostname -s)\" wählen (Leertaste zeigt einen QR-Code)."
+        hint "Claude arbeitet dann hier im Projekt (Kerker): Code, Tests, GPU – nichts außerhalb des Projekts."
+        hint "Beenden: Strg+C oder Fenster schließen. Solange es läuft, hält es eine Verbindung zu Anthropic offen."
+        printf '\n'
+        "$KI" shell "$p" -- "$CLAUDE" remote-control --name "$p · $(hostname -s)" "$@"
+    else
+        "$KI" shell "$p" -- "$CLAUDE" "$@"
+    fi
+    rc=$?
+    rm -f "$LAUF"
+    return $rc
+}
+starten() {   # starten <claude|fern> [projekt] [argumente…] – in der Oberfläche als eigenes Fenster
+    local mode=$1 p=${2:-}; shift; [ $# -gt 0 ] && shift
+    [ -n "$p" ] || p=$(waehle_projekt) || exit 0
+    grep -qxF -- "$p" <<< "$("$KI" _projects)" || die "Projekt '$p' gibt es nicht (anlegen: ki new $p)."
+    [ -x "$CLAUDE" ] || die "Claude Code fehlt: ki setup install claude"
+    if [ -n "${DISPLAY:-}" ] && has oberflaeche && [ -z "${KI_CLAUDE_HIER:-}" ]; then
+        angemeldet || { "$REPO/features/oberflaeche/bin/ki-fenster" --titel "Claude anmelden" -- "$SELF" anmelden; exit 0; }
+        local t="Claude $p"; [ "$mode" = fern ] && t="Claude-Fernsteuerung $p"
+        exec "$REPO/features/oberflaeche/bin/ki-fenster" --titel "$t" -- "$SELF" _hier "$mode" "$p" "$@"
+    fi
+    hier "$mode" "$p" "$@"
+}
+
+status() {
+    local v f p m pid
+    if [ -x "$CLAUDE" ]; then v=$(readlink "$BASE/current" 2>/dev/null); info "Claude Code ${v:-?} (/opt/ki/claude)"
+    else info "Claude Code nicht installiert (ki setup install claude)"; return 0; fi
+    if angemeldet; then "$CLAUDE" auth status --text 2>/dev/null | sed 's/^/  /'
+    else hint "nicht angemeldet – ki claude anmelden"; fi
+    for f in "$KI_RUN"/claude-*; do
+        pid=${f##*-}; read -r p m < "$f"
+        kill -0 "$pid" 2>/dev/null || { rm -f "$f"; continue; }
+        if [ "$m" = fern ]; then info "läuft: Fernsteuerung für $p"; else info "läuft: Claude in $p"; fi
+    done
+    hint "Einstellungen: ~/.ki/claude/konfig ($(du -sh "$HOME/.ki/claude/konfig" 2>/dev/null | cut -f1))"
+}
+
+case ${1:-} in
+    install|update) shift; programm_holen "$@" ;;
+    versionen)      versionen ;;
+    aufraeumen)     aufraeumen ;;
+    anmelden|login) shift; anmelden "$@" ;;
+    abmelden|logout) "$CLAUDE" auth logout ;;
+    status)         status ;;
+    fern|rc)        shift; starten fern "$@" ;;
+    _hier)          shift; hier "$@" ;;
+    -h|--help|hilfe) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *)              starten claude "$@" ;;
+esac

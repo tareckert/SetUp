@@ -58,10 +58,12 @@ if ! bwrap --unshare-user --uid "$(id -u)" --gid "$(id -g)" --ro-bind / / true 2
 fi
 
 echo "2. Setup-Kreislauf im Schein-System"
-T=$(mktemp -d -p /var/tmp)   # nicht /tmp: das ersetzt der Kerker durch ein tmpfs
+# nicht /tmp: das ersetzt der Kerker durch ein tmpfs. Läuft der Test selbst in einem Kerker (Projekt
+# ki-setup), ist /var/tmp nur lesbar – dann TMPDIR, das ki dort auf den Projektordner legt
+T=$(mktemp -d -p /var/tmp 2>/dev/null || mktemp -d -p "${TMPDIR:?}")
 trap 'chmod -R u+w "$T" 2>/dev/null; rm -rf "$T"' EXIT
 export HOME="$T/home" KI_ROOT="$T/root" SUDO="" STUB_STATE="$T/stub" YES=1 XDG_RUNTIME_DIR="$T/run"
-export STUB_PYCHARM="$T/fake-pycharm" KI_TEST_IDE_SLEEP=3
+export STUB_PYCHARM="$T/fake-pycharm" KI_TEST_IDE_SLEEP=3 STUB_CLAUDE="$REPO/tests/fake-claude"
 unset DISPLAY XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME SSH_AUTH_SOCK KI_PROJECT KI_USE_UV
 mkdir -p "$T/bin" "$STUB_STATE" "$HOME" "$XDG_RUNTIME_DIR"
 for c in apt-get apt-mark apt-cache dpkg-query systemctl swapon swapoff nvidia-smi lspci visudo sysctl \
@@ -102,7 +104,7 @@ snapshot() {   # alles außer den Arbeitsordnern (projects, shared_data) und ~/.
 }
 before=$(snapshot)
 
-ALL=(basis netz schlank speicher nvidia cuda uv oberflaeche autologin menue pycharm dateien monitor node fernzugriff)
+ALL=(basis netz schlank speicher nvidia cuda uv oberflaeche autologin menue pycharm claude dateien monitor node fernzugriff)
 check "setup install (alle außer igpu)" ./setup install "${ALL[@]}"
 for f in "${ALL[@]}"; do [ -f "$HOME/.ki/$f/.installed" ] || nok "$f nicht als installiert markiert"; done
 check "gai.conf: IPv4 zuerst" grep -q '^precedence ::ffff:0:0/96  100  # ki:netz$' "$R/etc/gai.conf"
@@ -111,6 +113,9 @@ check "SSD-Swapdatei entfernt" test ! -e "$R/swap.img"
 check "sudo-Regeln" test -f "$R/etc/sudoers.d/ki-menue" -a -f "$R/etc/sudoers.d/ki-dateien"
 check "uv in /opt/ki/uv" test -x "$R/opt/ki/uv/bin/uv"
 check "PyCharm in /opt/ki/pycharm" test -x "$R/opt/ki/pycharm/current/bin/pycharm"
+check "Claude Code in /opt/ki/claude (Version aus dem Programm)" test -x "$R/opt/ki/claude/9.9.9/claude" -a -L "$R/opt/ki/claude/current"
+check "Claude-Startskript: eigene Einstellungen, keine Hintergrund-Updates" bash -c "grep -q 'CLAUDE_CONFIG_DIR=' '$R/opt/ki/claude/bin/claude' && grep -q 'DISABLE_AUTOUPDATER=1' '$R/opt/ki/claude/bin/claude' && ! grep -q '^export.*NONESSENTIAL' '$R/opt/ki/claude/bin/claude'"
+check "Claude-Einstellungen in ~/.ki/claude/konfig (nur für dich)" bash -c "[ \"\$(stat -c %a '$HOME/.ki/claude/konfig')\" = 700 ] && test -d '$HOME/.ki/claude/konfig/projects'"
 check "Root-Helfer in /opt/ki" test -x "$R/opt/ki/menue/ki-power" -a -x "$R/opt/ki/dateien/ki-mount"
 check "Autologin-Drop-in" test -f "$R/etc/systemd/system/getty@tty1.service.d/ki-autologin.conf"
 check "~/.profile-Zeile" grep -q '# ki:basis$' "$HOME/.profile"
@@ -136,6 +141,7 @@ echo "KI_PYCHARM=\"$R/opt/ki/pycharm/current\"" >> "$HOME/.ki/basis/ki.conf"
 check "ki new demo (Vorlage ml)" "$KI" new demo --vorlage ml
 check ".venv angelegt (offline, python3 -m venv)" test -x "$P/demo/code/.venv/bin/python"
 check "Vorlage kopiert" test -f "$P/demo/code/gpu_check.py" -a -f "$P/demo/code/.gitignore"
+check "CLAUDE.md mit Projektname und Tests in der Vorlage" bash -c "grep -q 'ki run demo' '$P/demo/code/CLAUDE.md' && test -f '$P/demo/code/tests/test_umgebung.py'"
 expect "Profil" "$(cat "$P/demo/.ki/profile")" "ml"
 out=$("$KI" shell demo -- sh -c 'echo "$HOME|$PWD|$VIRTUAL_ENV|$XDG_CACHE_HOME|$(command -v python)|$KI_PROJECT|$HF_HOME"')
 expect "Umgebung im Kerker" "$out" \
@@ -253,6 +259,76 @@ check "ki rm" "$KI" rm eigen2 --yes
 check "ki doctor läuft durch" bash -c "'$KI' doctor >/dev/null 2>&1; [ \$? -le 1 ]"
 check "Funktionsbefehl erreichbar (ki pycharm versionen)" bash -c "'$KI' pycharm versionen | grep -q 2099.1"
 
+# Tests im Projekt (im Kerker)
+check "ki test (ML-Vorlage, ohne PyTorch: GPU-Tests übersprungen)" bash -c "'$KI' test demo 2>&1 | grep -q '^OK'"
+
+# Claude Code: Anmeldung per Handy-Seite, Claude im Kerker, Fernsteuerung
+export KI_CLAUDE_BIN="$R/opt/ki/claude/current/claude" CLAUDE_CONFIG_DIR="$HOME/.ki/claude/konfig"
+check "ki claude ohne Anmeldung verweigert" bash -c "! '$KI' claude demo </dev/null >/dev/null 2>&1"
+cat > "$T/anmelden.py" <<'PY'
+import os, re, subprocess, sys, time, urllib.request, urllib.parse
+env = dict(os.environ, KI_ANMELDEN_IP="127.0.0.1", FAKE_CODE="abc#def", NO_PROXY="*", no_proxy="*")
+p = subprocess.Popen([sys.argv[1], "claude", "anmelden"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+adresse, t0 = None, time.time()
+while adresse is None and time.time() - t0 < 30:
+    m = re.search(r"http://127\.0\.0\.1:\d+/[A-Za-z0-9_-]+", p.stdout.readline())
+    adresse = m.group(0) if m else None
+offen = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+seite = offen.open(adresse).read().decode()
+assert "oauth/authorize" in seite and "<form" in seite, "Seite ohne Link/Formular"
+try:
+    offen.open(adresse + "x")
+    sys.exit("fremde Adresse nicht abgewiesen")
+except urllib.error.HTTPError as e:
+    assert e.code == 404
+offen.open(adresse, data=urllib.parse.urlencode({"code": "abc#def"}).encode()).read()
+p.communicate(timeout=60)
+sys.exit(p.returncode)
+PY
+check "ki claude anmelden: Handy-Seite, Code wird eingetragen" python3 "$T/anmelden.py" "$KI"
+check "Anmeldung gespeichert (für alle Projekte)" test -f "$HOME/.ki/claude/konfig/.credentials.json"
+export FAKE_CLAUDE_LOG="$HOME/claude-aufrufe.log"   # im Kerker ist $HOME der Projektordner
+"$KI" claude demo -p "Hallo" > "$T/claude.out" 2>&1
+log=$(cat "$P/demo/claude-aufrufe.log" 2>/dev/null); rm -f "$P/demo/claude-aufrufe.log"
+[ -n "$log" ] || { echo "  (Ausgabe von ki claude:)"; sed 's/^/    /' "$T/claude.out"; }
+expect "Claude läuft im Kerker des Projekts" "$(python3 -c 'import json,sys; d=json.loads(sys.stdin.readline()); print(d["projekt"], d["cwd"], d["konfig"])' <<< "$log")" \
+    "demo $HOME/code $HOME/.config/claude"
+check "Claude-Verlauf liegt im Projekt" test -d "$P/demo/.ki/claude/verlauf"
+"$KI" claude fern demo >/dev/null 2>&1
+log=$(cat "$P/demo/claude-aufrufe.log" 2>/dev/null); rm -f "$P/demo/claude-aufrufe.log"
+check "Fernsteuerung startet remote-control mit Projektname" grep -q '"remote-control", "--name", "demo' <<< "$log"
+check "Laufzeitdatei nach dem Ende weg" bash -c "! ls '$XDG_RUNTIME_DIR'/ki/claude-* 2>/dev/null"
+mkdir -p "$XDG_RUNTIME_DIR/ki" && echo "demo fern" > "$XDG_RUNTIME_DIR/ki/claude-$$"
+check "Leiste zeigt laufende Fernsteuerung" bash -c "'$KI' statusbar | grep -q 'Claude-Fernsteuerung demo'"
+check "Hinweis beim Jobstart, wenn Claude läuft" bash -c "'$KI' run demo -- true 2>&1 | grep -q 'Claude läuft noch'"
+rm -f "$XDG_RUNTIME_DIR/ki/claude-$$"
+check "ki claude abmelden" bash -c "'$KI' claude abmelden && ! test -f '$HOME/.ki/claude/konfig/.credentials.json'"
+unset KI_CLAUDE_BIN CLAUDE_CONFIG_DIR FAKE_CLAUDE_LOG
+rm -f "$HOME/claude-aufrufe.log"   # Aufrufe auf dem Host (Anmeldestatus) – nur Testprotokoll
+
+# Setup-Projekt als Quelle für ki update (statt GitHub), Sicherung als Bundle – in einer eigenen Kopie
+# shellcheck disable=SC2030  # eigenes Home nur für diese Kopie (Subshell)
+(
+    S="$T/sys"; export HOME="$T/home2"; mkdir -p "$HOME"
+    rsync -a --exclude .git "$REPO/" "$S/"
+    git -C "$S" init -q -b main && git -C "$S" add -A && git -C "$S" -c user.name=t -c user.email=t@t commit -qm v1
+    check "setup projekt legt ki-setup an" "$S/setup" projekt
+    expect "Quelle für Neuerungen ist das Projekt" "$("$S/setup" quelle)" "$HOME/projects/ki-setup/code"
+    echo neu > "$HOME/projects/ki-setup/code/NEU.txt"
+    git -C "$HOME/projects/ki-setup/code" add NEU.txt && git -C "$HOME/projects/ki-setup/code" -c user.name=t -c user.email=t@t commit -qm "Neuerung"
+    check "setup update holt den Commit aus dem Projekt" "$S/setup" update --yes
+    check "Neuerung im laufenden System" test -f "$S/NEU.txt"
+    mkdir -p "$T/stick"
+    check "setup sichern schreibt ein Bundle" "$S/setup" sichern "$T/stick"
+    check "Bundle lässt sich klonen (Wiederherstellen)" bash -c "git clone -q '$T'/stick/ki-setup-*.bundle '$T/zurueck' && test -f '$T/zurueck/NEU.txt'"
+    # Übergang ohne GitHub: altes ~/.ki/system (Server nicht erreichbar) wird aus dem neueren Stand übernommen
+    export HOME="$T/home3" KI_ROOT="$T/root3"; mkdir -p "$HOME/.ki" "$KI_ROOT/etc/apt/sources.list.d" "$KI_ROOT/opt"
+    git clone -q "$S" "$HOME/.ki/system" && git -C "$HOME/.ki/system" reset -q --hard HEAD~1
+    git -C "$HOME/.ki/system" remote set-url origin https://github.invalid/gesperrt
+    check "install.sh übernimmt neueren Stand ohne Git-Server" bash -c "KI_ALS_ROOT=1 bash '$S/install.sh' --funktionen basis --ja --kein-neustart </dev/null >'$T/install3.log' 2>&1 && test -f '$HOME/.ki/system/NEU.txt' && test -f '$HOME/.ki/basis/.installed'"
+    exit "$FAIL"
+) || FAIL=1
+
 echo "4. Echte Oberfläche: i3 + urxvt auf virtuellem Bildschirm"
 if command -v Xvfb >/dev/null && command -v i3 >/dev/null && command -v urxvt >/dev/null && command -v xset >/dev/null; then
     (
@@ -293,6 +369,7 @@ fi
 
 echo "5. Alles entfernen – keine Dateileichen"
 check "setup remove-all" ./setup remove-all
+# shellcheck disable=SC2031  # das Home der Kopie oben war nur in der Subshell
 for f in "${ALL[@]}"; do [ -e "$HOME/.ki/$f" ] && nok "~/.ki/$f ist noch da"; done
 check "/opt/ki weg" test ! -e "$R/opt/ki"
 after=$(snapshot)

@@ -1,6 +1,8 @@
 # KI-Workstation – Systemdokumentation v3
 
-Stand: 04.11.2026 · v3.2: ein Befehl zum Installieren (`install.sh`), Zurücksetzen auf den frischen Stand
+Stand: 10.11.2026 · v3.3: Claude Code auf dem PC (im Projekt-Kerker, Fernsteuerung, Anmelden per Handy),
+Setup ohne GitHub (Projekt ki-setup als Quelle, Sicherung als Bundle), Tests im Projektordner und auf echter
+Hardware · v3.2: ein Befehl zum Installieren (`install.sh`), Zurücksetzen auf den frischen Stand
 (`zuruecksetzen`), mit echtem Ubuntu 26.04 geprüft (`tests/system.sh`) · v3.1: Code-Umgebung ohne Vorwissen,
 Vorlage llm, Hilfe „Erste Schritte“ · Vorgeschichte: [REVIEW.md](REVIEW.md)
 
@@ -71,6 +73,9 @@ Einschalten ─► getty tty1 (Funktion autologin) ─► ~/.profile ─► basi
   └── shared_data    = ~/shared_data, nur lesbar
 ~/.config/JetBrains, ~/.local/share/JetBrains, ~/.java   (nur PyCharm) aus ~/.ki/pycharm/
 ~/.config/git        = ~/.ki/basis/git: Git-Name, Einstellungen, Zugangsdaten – beschreibbar, für alle gleich
+~/.config/claude     = ~/.ki/claude/konfig: Claude-Anmeldung und -Einstellungen (Funktion claude), darin
+  ├── projects/      = <projekt>/.ki/claude/verlauf   Gesprächsverlauf – gehört zum Projekt
+  └── file-history/  = <projekt>/.ki/claude/dateien   Datei-Sicherungen von Claudes Änderungen
 ~/.ssh/config, ~/.ssh/known_hosts                        nur lesbar; SSH-Agent-Socket
 TMPDIR               = ~/.system_cache/tmp – große Temp-Dateien (Paket-Builds) auf der SSD statt im RAM
 ```
@@ -149,6 +154,7 @@ Bootloader-Einstellungen (GRUB), SSH-Konfiguration, andere Benutzerkonten. Eigen
 | oberflaeche | xserver-xorg, xinit, i3, urxvt, Schriften … | Xorg-Log `~/.local/share/xorg` (wird beim Entfernen gelöscht) | `einstellungen.conf`, `eigene.conf`, `eigene.Xresources`, `xsession.log` |
 | autologin | – | `/etc/systemd/system/getty@tty1.service.d/ki-autologin.conf`, `~/.hushlogin` | – |
 | menue | gum | `/etc/apt/keyrings/ki-charm.asc`, `/etc/apt/sources.list.d/ki-charm.list`, `/etc/sudoers.d/ki-menue`, `/opt/ki/menue/ki-power` | – |
+| claude | qrencode | `/opt/ki/claude/<version>/claude`, `/opt/ki/claude/current`, Startskript `/opt/ki/claude/bin/claude` | `konfig/` (Anmeldung, Einstellungen – für alle Projekte); Verlauf je Projekt in `<projekt>/.ki/claude` |
 | pycharm | X- und Browser-Bibliotheken | `/opt/ki/pycharm/<version>`, `/opt/ki/pycharm/current`, `/etc/sysctl.d/90-ki-pycharm.conf` (inotify) | `config/`, `data/` (Plugins), `java/`, `fenster-N/` |
 | dateien | mc | `/etc/sudoers.d/ki-dateien`, `/opt/ki/dateien/ki-mount`, `/media/ki` | mc-Einstellungen, Lesezeichen |
 | monitor | htop, nvtop | – | htop/nvtop-Einstellungen |
@@ -269,7 +275,40 @@ gehören die Dateien dir) und wirft sie sicher aus. Kein udisks-Dienst – der k
   per SSH-Tunnel (Funktion `fernzugriff`).
 - `ki top` zeigt nvtop, `ki top cpu` htop.
 
-### 5.8 Programmieren ohne Vorwissen
+### 5.8 Claude Code (Funktion `claude`)
+
+| Befehl / Menü | Was passiert |
+|---|---|
+| `ki claude anmelden` · Claude → Anmelden | `claude auth login` läuft in einem Pseudo-Terminal; ein Platzhalter-Browser fängt den Anmelde-Link ab; eine Seite im Heimnetz (Zufallsadresse, nur während der Anmeldung) zeigt ihn als QR-Code fürs Handy und nimmt den Code zurück, der dann automatisch eingetragen wird. Ohne Handy im selben Netz: Taste `d` (Link als QR), Code eintippen. Per SSH: `--nur-text`. |
+| `ki claude <projekt>` · Projekt → Claude in diesem Projekt | Claude im Kerker des Projekts, eigenes Fenster neben dem aktuellen |
+| `ki claude fern <projekt>` · Claude → Fernsteuerung | `claude remote-control` im Kerker – bedienbar aus der Claude-App/claude.ai, Sitzungsname = Projekt · Rechner |
+| `ki claude status / abmelden / update [datei] / versionen / aufraeumen` | wie bei PyCharm; `update` nimmt das offizielle Installationsskript in einem Wegwerf-Home und übernimmt nur das Programm nach `/opt/ki/claude` |
+
+- **Zero-Garbage:** Programm in `/opt/ki/claude` (root gehört, im Kerker sichtbar), Anmeldung in
+  `~/.ki/claude/konfig`, Verlauf und Datei-Sicherungen im Projekt. Eine von Hand installierte Kopie
+  (`~/.local`, `~/.claude`) übernimmt die Funktion beim Installieren und räumt sie weg.
+- **Kein Hintergrund:** kein Dienst, kein Timer. Das Startskript setzt `DISABLE_AUTOUPDATER`,
+  `DISABLE_TELEMETRY` und `DISABLE_ERROR_REPORTING` – bewusst nicht `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`,
+  das schaltet die Fernsteuerung ab. Läuft Claude, zeigen es Leiste und Menükopf, und `ki run` erinnert daran.
+- **Tests im Projekt:** neue Projekte bekommen `tests/` und eine `CLAUDE.md` (Kerker, Hardware, wie man
+  testet, lange Trainings als `ki run`). `ki test <projekt>` (Menü: Tests ausführen) startet sie im Kerker –
+  mit GPU. Verschachtelte Kerker gehen, darum laufen auch die Tests dieses Setups im Projekt `ki-setup`.
+- **Grenze:** Die Fernsteuerung braucht ein Claude-Abo (Pro/Max …) und eine echte Anmeldung; ein Token aus
+  `claude setup-token` reicht dafür nicht. Alle Projekte liegen im Kerker unter `~/code` – Claudes
+  „Vertrauen“ in den Ordner gilt deshalb einmal für alle.
+
+### 5.9 Das Setup ohne GitHub weiterentwickeln
+
+- `ki setup projekt` (Menü: Claude → Setup weiterentwickeln) legt **`~/projects/ki-setup`** als Kopie
+  von `~/.ki/system` an. Dort ändern und testen – du oder Claude (auch per Fernsteuerung vom Handy).
+- `ki update` holt Neuerungen aus diesem Projekt (`ki setup quelle` zeigt die Quelle), zeigt die Commits
+  und spielt sie nach Rückfrage ein. Ohne Projekt gilt wie bisher `origin`.
+- `ki setup sichern [ordner]` schreibt das Projekt samt Verlauf als `ki-setup-<datum>.bundle` (Standard:
+  erster eingebundener USB-Stick). Wiederherstellen: `git clone <bundle> ~/.ki/system`, dann `install.sh`.
+- `tests/hardware.sh` prüft die echte Hardware – GPU, CUDA über `libcuda` (ohne PyTorch), `/dev/nvidia-uvm`,
+  `/dev/shm`, TMPDIR, zram, earlyoom – auf dem Host oder im Kerker.
+
+### 5.10 Programmieren ohne Vorwissen
 
 Was sonst Handarbeit oder Wissen aus der Doku wäre, erledigt das System selbst:
 
@@ -311,6 +350,9 @@ Was sonst Handarbeit oder Wissen aus der Doku wäre, erledigt das System selbst:
 | `.idea`/SDK-Einträge erzeugen | verworfen | bricht mit PyCharm-Versionen; PyCharm erkennt `code/.venv` selbst |
 | PyCharm-Rückfragen per vmoptions abschalten | übernommen (ohne Lizenz/EULA) | Update-Check wäre Hintergrund-Traffic; Lizenz und Nutzungsbedingungen bestätigst du selbst |
 | Git-Zugangsdaten im Schlüsselbund (libsecret) | verworfen | braucht einen Hintergrunddienst; `credential-store` mit Rechten 600 im Ordner der Funktion |
+| Claude-Anmeldung per Token (`setup-token`, per USB übertragen) | verworfen | kann keine Fernsteuerung; stattdessen QR-Code + Handy-Seite im Heimnetz, nur während der Anmeldung |
+| Claude-Fernsteuerung als Dienst | verworfen | hält dauerhaft eine Verbindung offen; läuft nur im Fenster, die Leiste zeigt es |
+| Setup auf einem Git-Server | ersetzt | Projekt ki-setup auf dem PC + Bundle auf dem USB-Stick; kein Konto, kein Netz nötig |
 | JupyterLab im Menü ohne Fernzugriff | ausgeblendet | kein Browser auf der Workstation; Notebooks öffnet PyCharm direkt |
 | gemeinsamer Paket-Cache aller Projekte | verworfen | widerspricht Zero-Garbage; Hardlinks gehen nicht über Bind-Mounts |
 | `uv venv` für neue Projekte | ersetzt | `python3 -m venv` geht offline; uv nur für andere Python-Versionen und schnelle Installationen |
@@ -366,6 +408,8 @@ Was sonst Handarbeit oder Wissen aus der Doku wäre, erledigt das System selbst:
 | N10 | Ohne `/dev/nvidia-uvm` findet CUDA im Kerker keine GPU (setuid geht dort nicht) | behoben – ki-gpu.service legt es beim Booten an, `ki doctor` prüft es |
 | N11 | Temp-Dateien im Kerker lagen im RAM (tmpfs) – große Builds konnten den Speicher füllen | behoben – `TMPDIR` im Projekt, Altes wird aufgeräumt |
 | N12 | Projekte der ersten Fassung (ohne `code/`) wurden als leer geöffnet | behoben – Hinweis, `ki umstellen`, Zurücksetzen stellt automatisch um |
+| N13 | `ki pycharm update` ließ seinen Download-Ordner liegen (Aufräum-Falle kannte die Variable nicht mehr) | behoben |
+| N14 | `befehl \| grep -q` mit `pipefail` kann Treffer verschlucken – u. a. im Grundpaket-Schutz von `zuruecksetzen` | behoben – Vergleiche ohne Pipe |
 
 ## 10. Wartung
 
@@ -402,7 +446,9 @@ Programmdaten in `~/.config` oder `~/.local/share`.
 
 **Testcheckliste nach Änderungen**
 
-- [ ] Einrichten: `curl … | bash` auf frischem 26.04 (bzw. `… --zuruecksetzen` auf dem benutzten System)
+- [ ] Einrichten: `install.sh` auf frischem 26.04 (bzw. `--zuruecksetzen` auf dem benutzten System)
+- [ ] Menü → Claude → Anmelden per Handy; Claude im Projekt öffnen, `ki test <projekt>` und `tests/hardware.sh` grün
+- [ ] Fernsteuerung für `ki-setup` starten, in der Claude-App verbinden; Leiste zeigt „Claude-Fernsteuerung“
 - [ ] Neustart: Autologin, dunkles Menü, Leiste mit GPU-Werten, Arbeitsflächen „Menü IDE Extra“
 - [ ] Neues Projekt `zz-test` (Vorlage ml), in PyCharm öffnen: Interpreter gesetzt, nur `code`-Inhalt sichtbar
 - [ ] Win+T (Projekt wählen) und Win+D: Terminal und Dateien je eine Bildschirmhälfte, einzeln schließbar
@@ -434,4 +480,6 @@ Programmdaten in `~/.config` oder `~/.local/share`.
 | Konsole statt Oberfläche | beim Booten Taste drücken; Oberfläche später: `ki start` |
 | Was liegt wo? | `ki setup files <funktion>` |
 | Alles wie frisch (Vorschau) | `sudo ~/.ki/system/zuruecksetzen --vorschau` |
+| Claude im Projekt / vom Handy | `ki claude <projekt>` / `ki claude fern <projekt>` |
+| Setup sichern | `ki setup sichern` (USB-Stick) |
 | Alles prüfen | `ki doctor` |
