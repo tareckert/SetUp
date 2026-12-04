@@ -1,8 +1,8 @@
 # Laptop oder zweiter Rechner – einrichten und unterwegs arbeiten
 
-Auf dem Laptop läuft dasselbe System wie auf dem PC. Mitgenommen wird es als **eine Datei**
-(`ki-setup.sh`) auf einem USB-Stick oder übers Heimnetz – ohne GitHub, ohne Konto, ohne SSH. Das
-Setup erkennt den Laptop selbst und wählt passend aus:
+Auf dem Laptop läuft dasselbe System wie auf dem PC. Es kommt **direkt von GitHub** (ein Befehl, braucht
+Internet) oder als **eine Datei** (`ki-setup.sh`) auf einem USB-Stick oder übers Heimnetz – ohne Konto,
+ohne SSH. Das Setup erkennt den Laptop selbst und wählt passend aus:
 
 | | PC | Laptop |
 |---|---|---|
@@ -15,6 +15,10 @@ Setup erkennt den Laptop selbst und wählt passend aus:
 Claude und Git wählst du bei der Einrichtung: **im Terminal, als App oder beides** (Abschnitt 4 und 5).
 
 ## 1. Am PC: Setup mitnehmen
+
+**Von GitHub:** am PC nichts vorzubereiten – weiter mit Abschnitt 2. Der Laptop bekommt dann den Stand,
+der auf GitHub im Zweig `main` liegt. Was am PC nur committet ist, fehlt dort, bis es hochgeladen ist
+(`git push`); dann besser die Datei nehmen.
 
 **USB-Stick:** Stick einstecken, Menü → *Dateien & USB* → *USB-Stick einbinden / auswerfen*, dann
 *Setup für einen anderen Rechner: Installer-Datei (USB-Stick)*. Befehl: `ki setup installer`.
@@ -60,6 +64,10 @@ müssen im selben Netz hängen (Router, Kabel oder WLAN).
 
 Anmelden (Benutzer und Passwort aus Schritt 5), dann **als normaler Benutzer** (ohne `sudo`):
 
+**Von GitHub** (das Netz muss schon stehen, siehe Schritt 2.3):
+
+    curl -fsSL https://raw.githubusercontent.com/tareckert/SetUp/main/install.sh | bash
+
 **Vom USB-Stick**
 
     lsblk -o NAME,SIZE,LABEL       Stick finden, z. B. sdb1
@@ -69,7 +77,8 @@ Anmelden (Benutzer und Passwort aus Schritt 5), dann **als normaler Benutzer** (
 **Aus dem Heimnetz:** den Befehl vom PC eintippen, z. B. `curl -fsSL http://192.168.178.20:8765/Xk3vQ9rT_aBc | bash`.
 
 Die Datei prüft zuerst ihre Prüfsumme (meldet sie „unvollständig oder beschädigt“: neu kopieren,
-den Stick vorher sauber auswerfen). Dann fragt die Einrichtung **alles am Anfang**:
+den Stick vorher sauber auswerfen); von GitHub kommt alles über HTTPS. Dann fragt die Einrichtung
+**alles am Anfang**:
 
 1. dein Passwort (einmal – es gilt für die ganze Einrichtung)
 2. **Claude:** Terminal (empfohlen) · App · Beides · Keins
@@ -155,12 +164,14 @@ macht die eingebaute Grafik – so bleibt der Grafikspeicher ganz fürs Training
 
 ## 7. Neuerungen vom PC holen
 
-Am PC wie in Abschnitt 1 eine neue `ki-setup.sh` erstellen oder `ki setup teilen` starten. Am Laptop:
-Menü → *System* → *Setup aktualisieren aus Datei oder Heimnetz …* und die Datei oder Adresse angeben,
-oder direkt:
+Von GitHub eingerichtet: Menü → *System* → *Setup aktualisieren* (`ki update`) holt den neuen Stand von
+dort. Sonst am PC wie in Abschnitt 1 eine neue `ki-setup.sh` erstellen oder `ki setup teilen` starten. Am
+Laptop: Menü → *System* → *Setup aktualisieren aus Datei, Heimnetz oder GitHub …* und die Datei oder Adresse
+angeben, oder direkt:
 
     ki update /media/ki/STICK/ki-setup.sh
     ki update http://192.168.178.20:8765/Xk3vQ9rT_aBc
+    ki update https://github.com/tareckert/SetUp
 
 Es zeigt die neuen Commits, fragt einmal und wendet dann alle installierten Funktionen neu an. Die
 Datei wird dabei geprüft und nur ausgepackt, nicht ausgeführt. Ubuntu selbst: Menü → *System* →
@@ -178,4 +189,4 @@ Erst **`ki doctor`** (Menü → *System* → *Diagnose*) – es hat auf dem Lapt
 | NVIDIA läuft nach dem Neustart nicht | `ki doctor`; im BIOS Secure Boot prüfen, dann `ki setup reinstall nvidia` |
 | Claude-App meldet sich nicht an | `ki claude-app status`, Log: `~/.ki/claude-app/letzter-start.log`; sonst Claude im Terminal (`ki setup install claude`) |
 | Laptop schläft beim Training ein | Deckel offen lassen oder am Netzteil betreiben; Einstellungen → *Laptop* → *weiterlaufen* |
-| Alles prüfen, ohne etwas zu ändern | `bash /mnt/ki-setup.sh --vorschau` zeigt, was erkannt wurde |
+| Alles prüfen, ohne etwas zu ändern | `bash /mnt/ki-setup.sh --vorschau` oder `curl -fsSL https://raw.githubusercontent.com/tareckert/SetUp/main/install.sh \| bash -s -- --vorschau` zeigt, was erkannt wurde |

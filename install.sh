@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # install.sh – die KI-Workstation auf Ubuntu Server (minimized) mit einem Befehl einrichten, PC oder Laptop
 #
-# Frischer Rechner (z. B. Laptop): Installer-Datei vom USB-Stick oder aus dem Heimnetz – Anleitung docs/LAPTOP.md
-#   bash /mnt/ki-setup.sh                               (erstellt am PC: ki setup installer)
-#   curl -fsSL http://<pc>:8765/<code> | bash           (angeboten am PC: ki setup teilen)
+# Frischer Rechner (PC oder Laptop) – Anleitung docs/LAPTOP.md:
+#   curl -fsSL https://raw.githubusercontent.com/tareckert/SetUp/main/install.sh | bash   (von GitHub, Zweig main)
+#   bash /mnt/ki-setup.sh                               (Installer-Datei, erstellt am PC: ki setup installer)
+#   curl -fsSL http://<pc>:8765/<code> | bash           (Heimnetz, angeboten am PC: ki setup teilen)
+#   Optionen bei curl … | bash so: curl -fsSL … | bash -s -- --claude app
 # Auf dem PC liegt das Setup im Projekt ki-setup; dieses Skript übernimmt es von dort, wo es selbst liegt:
 #   ~/projects/ki-setup/code/install.sh                frisches oder schon eingerichtetes Ubuntu
 #   ~/projects/ki-setup/code/install.sh --zuruecksetzen benutztes Ubuntu erst auf frischen Stand bringen
@@ -27,7 +29,7 @@ set -uo pipefail
 
 main() {
     local repo_url=${KI_REPO_URL:-https://github.com/tareckert/SetUp} branch=${KI_BRANCH:-}
-    local ziel="$HOME/.ki/system" reset=0 auswahl=0 funktionen="" ja=0 neustart=1 src="" self a vorschau=0
+    local ziel="$HOME/.ki/system" reset=0 auswahl=0 funktionen="" ja=0 neustart=1 src="" self a vorschau=0 vtmp=""
     local zs_args=() orig_args=("$@") claude=terminal git=terminal claude_frei=0 git_frei=0
     while [ $# -gt 0 ]; do
         case $1 in
@@ -53,11 +55,25 @@ main() {
     self=${BASH_SOURCE[0]:-}
     [ -f "$self" ] && src=$(cd "$(dirname "$self")" && pwd -P)
     if [ $vorschau = 1 ]; then
-        [ -f "$src/setup" ] || die "--vorschau geht nur aus einem Setup-Ordner (bash ki-setup.sh --vorschau)"
-        # shellcheck source=core/hardware.sh
-        . "$src/core/hardware.sh"
-        printf 'Erkannt: %s\nClaude: %s, Git: %s\nVorauswahl:\n' "$(hw_zusammenfassung)" "$claude" "$git"
-        vorauswahl "$src" "$claude" 1 "$git" 1
+        if [ ! -f "$src/setup" ]; then   # curl … | bash: das Setup nur zum Ansehen in einen Zwischenordner holen
+            vtmp=$(mktemp -d /tmp/ki-vorschau.XXXXXX) || return 1
+            if command -v git >/dev/null 2>&1; then
+                git clone -q --depth 1 ${branch:+-b "$branch"} "$repo_url" "$vtmp/setup" 2>/dev/null
+            else   # frisches Ubuntu ohne git: das Archiv von GitHub genügt
+                mkdir "$vtmp/setup" && curl -fsSL --max-time 120 "$repo_url/archive/${branch:-HEAD}.tar.gz" |
+                    tar -xzf - -C "$vtmp/setup" --strip-components=1
+            fi || { rm -rf "$vtmp"; die "Setup für die Vorschau nicht erhalten ($repo_url) – Internet?"; }
+            src="$vtmp/setup"
+        fi
+        # erst ermitteln, dann aufräumen, dann zeigen – auch wenn die Ausgabe früh abbricht (| head)
+        a=$(
+            # shellcheck source=core/hardware.sh
+            . "$src/core/hardware.sh"
+            printf 'Erkannt: %s\nClaude: %s, Git: %s\nVorauswahl:\n' "$(hw_zusammenfassung)" "$claude" "$git"
+            vorauswahl "$src" "$claude" 1 "$git" 1
+        )
+        [ -z "$vtmp" ] || rm -rf "$vtmp"
+        printf '%s\n' "$a"
         return 0
     fi
 
@@ -107,7 +123,7 @@ main() {
             export KI_UEBERNEHMEN=git
         fi
         if [ -f "$ziel/setup" ] && git -C "$ziel" rev-parse --git-dir >/dev/null 2>&1; then
-            # Neuerungen von dort, wo dieses Skript liegt (z. B. Projekt ki-setup oder USB-Stick), sonst vom Git-Server
+            # Neuerungen von dort, wo dieses Skript liegt (z. B. Projekt ki-setup oder USB-Stick), sonst von origin (GitHub)
             if [ -n "$src" ] && git -C "$src" rev-parse --git-dir >/dev/null 2>&1; then
                 say "Setup ist schon da – übernehme den Stand aus $src …"
                 if ! { git -C "$ziel" fetch -q "$src" HEAD && git -C "$ziel" merge -q --ff-only FETCH_HEAD; }; then

@@ -369,7 +369,8 @@ do_update() {   # do_update [quelle] – Neuerungen holen, dann alle installiert
         :   # install.sh: der Stand ist schon übernommen – nur neu anwenden
     elif [ -z "$anzeige" ]; then
         err "Keine Quelle für Neuerungen. Angeben: ki update /media/ki/STICK/ki-setup.sh (Installer-Datei),"
-        err "einen Ordner, eine .bundle-Sicherung oder die Adresse, die \"ki setup teilen\" am anderen Rechner zeigt."
+        err "einen Ordner, eine .bundle-Sicherung, die Adresse, die \"ki setup teilen\" am anderen Rechner zeigt,"
+        err "oder GitHub: ki update https://github.com/tareckert/SetUp"
         return 1
     else
         neuerungen_holen "$anzeige" || return 1

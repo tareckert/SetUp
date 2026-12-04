@@ -474,6 +474,10 @@ rm -f "$HOME/claude-aufrufe.log"   # Aufrufe auf dem Host (Anmeldestatus) – nu
     expect "Quelle für Neuerungen ist das Projekt" "$("$S/setup" quelle)" "$HOME/projects/ki-setup/code"
     echo neu > "$HOME/projects/ki-setup/code/NEU.txt"
     git -C "$HOME/projects/ki-setup/code" add NEU.txt && git -C "$HOME/projects/ki-setup/code" -c user.name=t -c user.email=t@t commit -qm "Neuerung"
+    # Wie "curl …/install.sh | bash -s -- --vorschau" von GitHub: Setup nur zum Ansehen holen, danach nichts übrig
+    vorher=$(find /tmp -maxdepth 1 -name 'ki-vorschau.*' 2>/dev/null | wc -l)
+    check "Vorschau über curl … | bash (Setup wird nur zum Ansehen geholt)" bash -c "cat '$S/install.sh' | KI_REPO_URL='$S' bash -s -- --vorschau --claude app | grep -q '^Claude: app'"
+    expect "… Zwischenordner der Vorschau aufgeräumt" "$(find /tmp -maxdepth 1 -name 'ki-vorschau.*' 2>/dev/null | wc -l)" "$vorher"
     check "setup update holt den Commit aus dem Projekt" "$S/setup" update --yes
     check "Neuerung im laufenden System" test -f "$S/NEU.txt"
     mkdir -p "$T/stick"

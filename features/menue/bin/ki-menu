@@ -405,7 +405,7 @@ system_menu() {
     while :; do
         draw_header
         items=("Status" "Diagnose und Dateileichen-Suche" "System aktualisieren (apt)" "Setup aktualisieren"
-               "Setup aktualisieren aus Datei oder Heimnetz …")
+               "Setup aktualisieren aus Datei, Heimnetz oder GitHub …")
         has pycharm && items+=("PyCharm aktualisieren")
         items+=("Host-Terminal (sudo, apt)" "Neu starten" "Zurück")
         c=$(ui_choose "System" "${items[@]}") || return
@@ -414,7 +414,7 @@ system_menu() {
             Diagnose*)     clear_screen; "$KI" doctor; pause ;;
             "System a"*)   system_update ;;
             "Setup aktualisieren aus"*)
-                           p=$(ui_input "Installer-Datei, Ordner, .bundle oder Adresse (ki setup teilen am anderen Rechner)" \
+                           p=$(ui_input "Installer-Datei, Ordner, .bundle, Adresse (ki setup teilen) oder https://github.com/tareckert/SetUp" \
                                "/media/ki/STICK/ki-setup.sh oder http://192.168.1.10:8765/…") || continue
                            [ -n "$p" ] || continue
                            clear_screen; "$KI" update "$p"; pause ;;

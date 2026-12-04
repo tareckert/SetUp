@@ -31,7 +31,7 @@ und alles lässt sich einzeln installieren und **restlos** wieder entfernen.
                  Ausschalten
 ```
 
-## Wo das Setup liegt – ohne GitHub
+## Wo das Setup liegt – auf dem PC, GitHub nach Wunsch
 
 Das Setup lebt auf deinem PC: Im Projekt **`~/projects/ki-setup`** wird es weiterentwickelt (von dir
 oder von Claude, auch vom Handy aus), `~/.ki/system` ist der laufende Stand. **Menü → System → Setup
@@ -39,10 +39,15 @@ aktualisieren** (`ki update`) zeigt die neuen Commits aus dem Projekt und spielt
 **Menü → Dateien & USB → Setup sichern** (`ki setup sichern`) schreibt alles mit Verlauf in eine
 Datei auf den USB-Stick. Ein Git-Server ist nicht nötig.
 
+**GitHub** ([tareckert/SetUp](https://github.com/tareckert/SetUp), Zweig `main`) ist ein zusätzlicher Weg:
+Von dort richtet ein Befehl jeden Rechner ein (unten), und ohne Projekt holt `ki update` die Neuerungen
+dort. Auf GitHub liegt nur, was du hochlädst – am PC Committetes kommt erst nach `git push` dorthin.
+
 **Zweiter Rechner, z. B. ein Laptop:** **Menü → Dateien & USB → Setup für einen anderen Rechner**
 (`ki setup installer`) schreibt das ganze Setup als eine Datei `ki-setup.sh` auf den USB-Stick – oder
 bietet es im Heimnetz an (`ki setup teilen`). Am frisch installierten Ubuntu Server genügt dann
-`bash ki-setup.sh`. Schritt für Schritt: [docs/LAPTOP.md](docs/LAPTOP.md).
+`bash ki-setup.sh` – mit Internet geht es auch direkt von GitHub (Befehl unten). Schritt für Schritt:
+[docs/LAPTOP.md](docs/LAPTOP.md).
 
 ## Installieren – ein Befehl
 
@@ -53,14 +58,19 @@ startet neu – danach geht es direkt ins Menü. Dauer: 15–40 Minuten. Woher d
 
 | Lage | Befehl |
 |---|---|
+| Frischer PC oder Laptop mit Internet: **von GitHub** | `curl -fsSL https://raw.githubusercontent.com/tareckert/SetUp/main/install.sh \| bash` |
 | Setup liegt schon auf dem PC (Projekt ki-setup oder `~/.ki/system`) | `~/projects/ki-setup/code/install.sh` |
 | Laptop oder zweiter Rechner: Installer-Datei vom USB-Stick | `sudo mount /dev/sdb1 /mnt && bash /mnt/ki-setup.sh` |
 | … oder aus dem Heimnetz (am PC: `ki setup teilen`) | `curl -fsSL http://<pc>:8765/<code> \| bash` |
 | Sicherung auf dem USB-Stick (nach dem Neuinstallieren von Ubuntu) | `git clone /media/STICK/ki-setup-….bundle ~/.ki/system && ~/.ki/system/install.sh` |
-| Erstes Mal, nichts auf dem PC: Claude überträgt es | siehe [Erstes Übertragen per Claude](#erstes-übertragen-per-claude) |
+| Erstes Mal, ohne GitHub: Claude überträgt es | siehe [Erstes Übertragen per Claude](#erstes-übertragen-per-claude) |
 
 **Schon benutztes Ubuntu – erst wie frisch machen, dann einrichten:** dieselben Befehle mit
-`--zuruecksetzen`, z. B. `~/projects/ki-setup/code/install.sh --zuruecksetzen`.
+`--zuruecksetzen`, z. B. `~/projects/ki-setup/code/install.sh --zuruecksetzen` oder von GitHub:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/tareckert/SetUp/main/install.sh | bash -s -- --zuruecksetzen
+```
 
 Vorher zeigt es genau an, was verschwindet, und wartet, bis du `ZURUECKSETZEN` eintippst. Entfernt
 werden fremde Pakete und Paketquellen, Dienste, Einstellungen und Reste in `/etc`, `/opt`,
@@ -70,7 +80,7 @@ Rechnername, Sprache, Partitionen und Bootloader. Projekte der ersten Fassung (C
 Nur ansehen, ohne etwas zu ändern: `sudo ~/.ki/system/zuruecksetzen --vorschau`.
 Bitte direkt am PC starten (nicht per SSH, nicht aus der Oberfläche: dort erst Strg+Alt+F2).
 
-Weitere Optionen: `--claude terminal|app|beides|keins` und `--git …` (Fragen vorab beantworten),
+Weitere Optionen (bei `curl … | bash` als `bash -s -- <optionen>`): `--claude terminal|app|beides|keins` und `--git …` (Fragen vorab beantworten),
 `--vorschau` (nur zeigen, was erkannt und installiert würde), `--auswahl` (Funktionen selbst wählen), `--ja` (keine Rückfragen),
 `--kein-neustart`, `--quelle <ordner|bundle>`, beim Zurücksetzen `--projekte-loeschen`,
 `--ssh-behalten` – alles in `install.sh --help`. Auf einem schon eingerichteten System spielt
@@ -78,8 +88,9 @@ Weitere Optionen: `--claude terminal|app|beides|keins` und `--git …` (Fragen v
 
 ### Erstes Übertragen per Claude
 
-Solange das Setup noch nicht auf dem PC liegt, holt Claude es über die Fernsteuerung (Remote Control)
-dorthin – einmalig, danach erledigt das die Funktion `claude` alles selbst.
+Am einfachsten kommt das Setup mit dem Befehl von GitHub (oben) auf den PC. Ohne GitHub holt Claude es
+über die Fernsteuerung (Remote Control) dorthin – einmalig, danach erledigt das die Funktion `claude`
+alles selbst.
 
 1. **Claude Code installieren** (offizielles Skript; landet vorerst in `~/.local`, die Funktion
    `claude` räumt das später auf): `curl -fsSL https://claude.ai/install.sh | bash`
@@ -190,7 +201,7 @@ danach ist das System wieder genau wie frisch installiert (im Systemtest mit ech
 | Tests des Projekts (mit GPU) | Projekte verwalten → Projekt → Tests ausführen | `ki test bilder` |
 | Setup sichern (USB) | Dateien & USB → Setup sichern | `ki setup sichern` |
 | Etwas stimmt nicht | System → Diagnose | `ki doctor` |
-| Setup aktualisieren | System → Setup aktualisieren (… aus Datei oder Heimnetz) | `ki update`, `ki update /media/ki/STICK/ki-setup.sh` |
+| Setup aktualisieren | System → Setup aktualisieren (… aus Datei, Heimnetz oder GitHub) | `ki update`, `ki update /media/ki/STICK/ki-setup.sh`, `ki update https://github.com/tareckert/SetUp` |
 
 **Fenster nebeneinander:** Terminal, Dateien, GPU-Monitor und Jupyter öffnen sich als eigene Fenster
 neben dem aktuellen – i3 teilt den Bildschirm von selbst (zwei Fenster = je eine Hälfte). Jedes

@@ -1,7 +1,7 @@
 # KI-Workstation – Systemdokumentation v3
 
-Stand: 03.12.2026 · v3.4: Laptop und zweiter Rechner (Installer-Datei `ki-setup.sh` für USB-Stick und
-Heimnetz, Hardware-Erkennung, Funktion `laptop`), Claude und Git wahlweise im Terminal oder als App
+Stand: 04.12.2026 · v3.4: Laptop und zweiter Rechner (Installer-Datei `ki-setup.sh` für USB-Stick und
+Heimnetz, auch direkt von GitHub; Hardware-Erkennung, Funktion `laptop`), Claude und Git wahlweise im Terminal oder als App
 (`claude-app`, `git-tui`, `git-app`) – Anleitung: [LAPTOP.md](LAPTOP.md) · v3.3: Claude Code auf dem PC (im Projekt-Kerker, Fernsteuerung, Anmelden per Handy),
 Setup ohne GitHub (Projekt ki-setup als Quelle, Sicherung als Bundle), Tests im Projektordner und auf echter
 Hardware · v3.2: ein Befehl zum Installieren (`install.sh`), Zurücksetzen auf den frischen Stand
@@ -123,7 +123,8 @@ alles und vergleicht: Dateien, Rechte, Inhalte, Paketliste und Dienste müssen e
 
 ### Installieren und Zurücksetzen
 
-`install.sh` (auch über `curl … | bash`): Passwort einmal (sudo bleibt die ganze Zeit gültig) → Setup
+`install.sh` (auch über `curl … | bash`, von GitHub:
+`curl -fsSL https://raw.githubusercontent.com/tareckert/SetUp/main/install.sh | bash`): Passwort einmal (sudo bleibt die ganze Zeit gültig) → Setup
 nach `~/.ki/system` (vorhandenes wird aktualisiert; aus einem Ordner oder der Installer-Datei ohne git
 kopiert, sonst git holen, falls es fehlt) → mit `--zuruecksetzen` erst `zuruecksetzen` → **alle Fragen
 vorab**: Claude und Git (Terminal, App, beides, keins), Ubuntu aktualisieren, Vorauswahl für diese
@@ -131,7 +132,8 @@ Hardware → **Netz sicherstellen** (ohne Netz: WLAN einrichten, falls Adapter u
 sonst Kabel oder Handy per USB – jedes Kabel bekommt per Notfall-Datei in `/run` eine Adresse) →
 `apt full-upgrade` → Funktionen → Kurzdiagnose → Neustart. Auf einem schon eingerichteten System wendet
 es das aktuelle Setup an (wie `ki update`) und bietet neue Funktionen der Vorauswahl an.
-`--vorschau` zeigt nur, was erkannt und installiert würde.
+`--vorschau` zeigt nur, was erkannt und installiert würde (über `curl … | bash` holt es das Setup dafür
+in einen Zwischenordner – mit git oder, auf einem frischen System ohne git, als Archiv von GitHub).
 
 **Installer-Datei** (`ki setup installer [ordner]`, Standard: der eingebundene USB-Stick): ein Bash-Kopf
 (`core/installer-kopf.sh`) plus das Repo mit Verlauf als tar.gz in Base64, darüber eine SHA-256-Prüfsumme.
@@ -225,8 +227,8 @@ Dateien & USB                     Dateimanager · USB einbinden/auswerfen · Set
 Claude                            Anmelden · Claude in einem Projekt · Fernsteuerung · Claude-App
                                   öffnen/aktualisieren/beenden
 Einstellungen                     siehe 5.4
-System                            Status · Diagnose · apt-Update · Setup-Update (auch aus Datei oder
-                                  Heimnetz) · PyCharm-Update · Host-Terminal · Neustart
+System                            Status · Diagnose · apt-Update · Setup-Update (auch aus Datei,
+                                  Heimnetz oder GitHub) · PyCharm-Update · Host-Terminal · Neustart
 Hilfe & Erste Schritte            Erste Schritte · Tasten und Befehle · alle Handbücher (offline, formatiert)
 Ausschalten                       auf Laptops: Bereitschaft oder Ausschalten
 ```
@@ -342,6 +344,10 @@ gehören die Dateien dir) und wirft sie sicher aus. Kein udisks-Dienst – der k
 - `tests/hardware.sh` prüft die echte Hardware – GPU, CUDA über `libcuda` (ohne PyTorch), `/dev/nvidia-uvm`,
   `/dev/shm`, TMPDIR, zram, earlyoom – auf dem Host oder im Kerker.
 
+- **GitHub** bleibt ein zusätzlicher Weg zum Verteilen: Hochgeladen wird nur, wenn du es willst
+  (im Projekt: `git push https://github.com/tareckert/SetUp HEAD:main`). Von GitHub installierte Rechner
+  haben es als `origin` und holen ohne Projekt mit `ki update` dort; alle anderen mit
+  `ki update https://github.com/tareckert/SetUp`.
 - **Für einen zweiten Rechner** (Laptop): `ki setup installer [ordner]` schreibt `ki-setup.sh` – eine
   Datei mit allem, ohne git ausführbar. `ki setup teilen` bietet sie im Heimnetz an. Dort kommen
   Neuerungen mit `ki update <datei|adresse>`: geprüft, ausgepackt (nie ausgeführt), Commits gezeigt, dann
@@ -429,7 +435,7 @@ mit optionaler Ladegrenze 80 %. Die Leiste zeigt den Akku, `ki laptop` die Restz
 | Git-Zugangsdaten im Schlüsselbund (libsecret) | verworfen | braucht einen Hintergrunddienst; `credential-store` mit Rechten 600 im Ordner der Funktion |
 | Claude-Anmeldung per Token (`setup-token`, per USB übertragen) | verworfen | kann keine Fernsteuerung; stattdessen QR-Code + Handy-Seite im Heimnetz, nur während der Anmeldung |
 | Claude-Fernsteuerung als Dienst | verworfen | hält dauerhaft eine Verbindung offen; läuft nur im Fenster, die Leiste zeigt es |
-| Setup auf einem Git-Server | ersetzt | Projekt ki-setup auf dem PC + Bundle auf dem USB-Stick; kein Konto, kein Netz nötig |
+| Setup nur auf einem Git-Server | ergänzt | Projekt ki-setup auf dem PC + Bundle auf dem USB-Stick, kein Konto und kein Netz nötig; GitHub bleibt ein Weg zum Installieren und Aktualisieren |
 | JupyterLab im Menü ohne Fernzugriff | ausgeblendet | kein Browser auf der Workstation; Notebooks öffnet PyCharm direkt |
 | gemeinsamer Paket-Cache aller Projekte | verworfen | widerspricht Zero-Garbage; Hardlinks gehen nicht über Bind-Mounts |
 | `uv venv` für neue Projekte | ersetzt | `python3 -m venv` geht offline; uv nur für andere Python-Versionen und schnelle Installationen |
@@ -439,7 +445,7 @@ mit optionaler Ladegrenze 80 %. Die Leiste zeigt den Akku, `ki laptop` die Restz
 | snapd deinstallieren | ersetzt durch Abschalten | `ubuntu-server-minimal` hängt in 26.04 von snapd ab; ein Purge nähme das Metapaket mit, danach hielte apt DNS, sudo, lvm2 … für verwaist |
 | Zurücksetzen per Neuinstallation erzwingen | ergänzt | `zuruecksetzen` erreicht im Systemtest den frischen Stand; eine Neuinstallation bleibt der Weg für Partitionen und Bootloader |
 | `mitigations=off` | nicht automatisiert | kleiner Gewinn bei GPU-Training, große Sicherheitsfolgen |
-| Laptop per Git-Server oder SSH einrichten | ersetzt | eine Installer-Datei (USB-Stick) oder 30 Minuten Heimnetz-Angebot; kein Konto, kein Dienst |
+| Laptop per SSH einrichten | ersetzt | von GitHub (ein Befehl), eine Installer-Datei (USB-Stick) oder 30 Minuten Heimnetz-Angebot; kein Dienst |
 | Autologin auf dem Laptop | nicht vorgewählt | ein Laptop kann verloren gehen; nach der Anmeldung startet die Oberfläche trotzdem von selbst |
 | NetworkManager für WLAN | verworfen | dauerhafter Dienst; netplan + wpasupplicant können das, `ki wlan` macht es bedienbar |
 | Claude-App im Kerker | verworfen | Electron braucht eigene Sandbox und Sitzung; stattdessen eigenes Home, eigener Schlüsselbund, Aufräumen beim Schließen |
