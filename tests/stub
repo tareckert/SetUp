@@ -74,7 +74,7 @@ case $name in
     lspci) [[ $* == *10de* ]] || echo "0000:00:02.0 0300: 8086:5912 (rev 04)" ;;   # Intel-Grafik, keine NVIDIA
     netplan) [ "${1:-}" = get ] && cat "$S/netplan-${!#}" 2>/dev/null ;;   # get <schlüssel>: Fixture, sonst leer
     busctl|amixer|tlp|iw|rfkill) [ "$name" = amixer ] && [[ $* == *get* ]] && echo "  Mono: Playback 40 [40%] [on]" ;;
-    lazygit) echo "commit=, build date=, build source=, version=0.0-test, os=linux, arch=amd64, git version=2.53.0" ;;
+    lazygit) echo "commit=, build date=, build source=, version='0.0-test', os=linux, arch=amd64, git version=2.53.0" ;;
     xrandr) echo "eDP-1 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 344mm x 194mm" ;;
     dbus-run-session) [ "${1:-}" = -- ] && shift; export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/stub-bus; exec "$@" ;;
     gnome-keyring-daemon) cat >/dev/null; echo "GNOME_KEYRING_CONTROL=/nonexistent/stub" ;;

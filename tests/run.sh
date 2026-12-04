@@ -155,6 +155,7 @@ check "claude-app: falscher Schlüssel wird abgelehnt" bash -c "! KI_TEST_APP_FI
 check "… und die halbe Installation restlos entfernt" ./setup remove claude-app
 check "setup install (alle außer igpu)" ./setup install "${ALL[@]}"
 for f in "${ALL[@]}"; do [ -f "$HOME/.ki/$f/.installed" ] || nok "$f nicht als installiert markiert"; done
+check "git-tui nennt die lazygit-Version ohne Anführungszeichen" bash -c "cat '$HOME'/.ki/basis/logs/setup-*.log | grep -q 'lazygit 0.0-test –'"
 check "gai.conf: IPv4 zuerst" grep -q '^precedence ::ffff:0:0/96  100  # ki:netz$' "$R/etc/gai.conf"
 check "fstab: Swap auskommentiert" grep -q '^#ki:speicher# /swap.img' "$R/etc/fstab"
 check "SSD-Swapdatei entfernt" test ! -e "$R/swap.img"
